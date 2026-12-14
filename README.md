@@ -48,13 +48,15 @@ Historical duplicate checks compare vendor (case-insensitive) and invoice. Daily
 
 ## Data and SQL
 
-See [DATA.md](DATA.md) and the read-only [dataset audit](docs/dataset_audit.md). The database already contains claims and expense history. The app uses parameterized SQL `SELECT` statements for duplicate invoices and meal totals; it does not import the CSV at request time. Existing indexes include employee/date and vendor/invoice. SQLite query plans and timings can be reproduced on a temporary database copy:
+See [DATA.md](DATA.md) and the read-only [dataset audit](docs/dataset_audit.md). The database already contains claims and expense history. The app uses parameterized SQL `SELECT` statements for duplicate invoices and daily meal totals; it does not import the CSV at request time. Existing indexes include employee/date and vendor/invoice. The benchmark also groups history and claim rows by employee, with optional employee/category totals and transaction counts. SQLite query plans and timings can be reproduced on a temporary database copy:
 
 ```powershell
 python scripts/db_performance.py
 ```
 
-The script prints `EXPLAIN QUERY PLAN` and average timings for 30 executions before and after temporary indexes. It deletes the temporary directory on exit and does not claim a speedup unless the observed timing supports one. An optional SQL index migration is provided at `scripts/migrations/001_query_indexes.sql` for an explicitly managed copy; it is not run automatically. No PostgreSQL migration is included; the checked-in Docker Compose service is optional scaffold only.
+The script benchmarks the normalized duplicate lookup, combined history-and-claims meal aggregation, and employee aggregation. The batch duplicate benchmark measures the SQL lookup only; it does not include the service's Python date validation or duplicate tie-breaking. Employee/category aggregation groups by the stored raw category value, so different casing or surrounding whitespace produces separate groups. It records `EXPLAIN QUERY PLAN` before and after applying `scripts/migrations/001_query_indexes.sql` only to a disposable database copy. Timing includes five warm-ups and nine samples of ten executions; the report shows median and sample range. The temporary copy is deleted on exit, and the migration is never run against the protected database.
+
+In one recorded run, the historical duplicate lookup had a 99.4% lower median time after indexing; the batch duplicate lookup had a 9.9% higher median; combined daily meals was effectively unchanged (+0.5%); employee totals had a 3.4% higher median; and employee/category totals had a 6.8% lower median. These are results from one machine-dependent run, not guaranteed performance improvements. No PostgreSQL migration is included; the checked-in Docker Compose service is optional scaffold only.
 
 ## Tests and evaluation
 
