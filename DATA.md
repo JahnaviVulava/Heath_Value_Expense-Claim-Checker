@@ -1,5 +1,9 @@
 # Dataset documentation
 
+## Application data handling
+
+The frontend sends the claim fields and user-reviewed `bill_text` to `POST /claims/check`; receipt images are processed in the browser and are not uploaded. The API evaluates claims read-only and does not persist submissions. Successful results and a minimal subset of claim details are kept in browser-local history for dashboard counts and history display. The optional profile picture is kept in browser IndexedDB. These records are local to that browser and are not synchronized. The app does not use dataset labels or split manifests during normal claim checking.
+
 ## Source dataset (preserved)
 
 This repository contains a synthetic dataset created before the current preparation work: 100 claim objects in `data/claims/claims.json`, 100 UTF-8 bill text files in `data/bills/`, 50,000 history records in `data/history/history_50000.csv`, and a SQLite database with 100 `claims` rows and 50,000 `expense_history` rows. Bills use `VENDOR`, `DATE`, `INVOICE`, `AMOUNT`, and `CATEGORY` labels. The history CSV fields are `history_id`, `employee_id`, `expense_date`, `vendor`, `invoice_number`, `amount`, and `category`.

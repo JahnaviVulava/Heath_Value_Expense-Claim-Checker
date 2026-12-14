@@ -1,5 +1,7 @@
 import sqlite3
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from app.config import CORS_ORIGINS
 from app.schemas import ClaimInput
 from app.service import evaluate_claim
 
@@ -11,6 +13,13 @@ except ImportError:
     POSTGRES_DATABASE_ERRORS = ()
 
 app = FastAPI(title="Expense Claim Checker", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(CORS_ORIGINS),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
 
 
 @app.get("/health")
@@ -27,9 +36,8 @@ def version():
 def check_claim_endpoint(claim: ClaimInput):
     try:
         return evaluate_claim(claim.model_dump(mode="json"))
-    except (sqlite3.Error, OSError) as exc:
-        raise HTTPException(status_code=503, detail=f"Dataset query failed: {exc}") from exc
+    except (sqlite3.Error, OSError):
+        # Do not expose local paths, SQL details, or driver diagnostics.
+        raise HTTPException(status_code=503, detail="Expense data service unavailable.") from None
     except POSTGRES_DATABASE_ERRORS:
-        # Driver diagnostics may contain connection details. Keep the API
-        # response generic while preserving the existing SQLite response.
-        raise HTTPException(status_code=503, detail="PostgreSQL query failed") from None
+        raise HTTPException(status_code=503, detail="Expense data service unavailable.") from None

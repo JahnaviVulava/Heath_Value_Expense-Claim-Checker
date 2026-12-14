@@ -1,0 +1,33 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #10213a;
+  background: #f1f5f9;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* { box-sizing: border-box; }
+body { min-width: 320px; min-height: 100vh; margin: 0; }
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; }
+
+@layer components {
+  .panel-card { @apply rounded-2xl border border-slate-200/80 bg-white shadow-card; }
+  .metric-icon { @apply grid h-12 w-12 shrink-0 place-items-center rounded-2xl; }
+  .metric-blue { @apply bg-brand-50 text-brand-600; }
+  .metric-green { @apply bg-emerald-50 text-emerald-600; }
+  .metric-red { @apply bg-rose-50 text-rose-600; }
+  .metric-amber { @apply bg-amber-50 text-amber-600; }
+  .primary-button { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-brand-700 focus:outline-none focus:ring-4 focus:ring-brand-100; }
+  .secondary-button { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-slate-100; }
+  .field-label { @apply mb-1.5 block text-sm font-semibold text-slate-800; }
+  .field-control { @apply block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-50; }
+  .section-title { @apply text-base font-bold text-slate-900; }
+  .section-description { @apply mt-1 text-sm leading-relaxed text-slate-500; }
+}

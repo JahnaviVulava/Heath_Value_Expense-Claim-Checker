@@ -6,6 +6,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "expense_claims.db")))
 
+_default_cors_origins = "http://localhost:5173,http://127.0.0.1:5173"
+CORS_ORIGINS = tuple(dict.fromkeys(
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", _default_cors_origins).split(",")
+    if origin.strip()
+))
+if "*" in CORS_ORIGINS:
+    raise ValueError("CORS_ORIGINS must contain explicit origins; wildcard origins are not allowed.")
+
 DATABASE_BACKEND = os.getenv("DATABASE_BACKEND", "sqlite").strip().lower()
 if DATABASE_BACKEND not in {"sqlite", "postgresql"}:
     raise ValueError("DATABASE_BACKEND must be either 'sqlite' or 'postgresql'.")

@@ -1,6 +1,6 @@
 # Track A — Expense Claim Checker
 
-A local, deterministic FastAPI application that compares employee claim fields with a plain text bill, applies explainable practice rules, and checks the supplied SQLite history using SQL. It does not call paid services.
+A deterministic FastAPI and browser application that checks submitted expense claims against bill text and available expense records using transparent rules. SQLite remains the local default; PostgreSQL is explicitly optional. The policy is a synthetic benchmark, not official company policy.
 
 ## Architecture
 
@@ -8,7 +8,44 @@ A local, deterministic FastAPI application that compares employee claim fields w
 - `app/service.py`: bill loading/parsing, backend-specific duplicate/daily spend queries, orchestration.
 - `app/policy.py`: decision rules and human-readable rule references.
 - `app/db.py`: read-only SQLite and PostgreSQL application connections. There is no API startup migration or write path.
+- `frontend/`: responsive React/Vite interface, browser-based OCR, API client, and browser-local claim history/profile photo.
 - `scripts/`: read-only data audit, disposable-copy query-plan measurement, optional labeled evaluation.
+
+## Frontend development
+
+From the repository root, run the API and frontend in separate PowerShell sessions. The API reads process environment variables and does not load `.env` automatically; SQLite remains the default when `DATABASE_BACKEND` is omitted.
+
+```powershell
+# API session, from repository root
+$env:DATABASE_BACKEND = "sqlite"
+$env:CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+uvicorn app.main:app --reload
+
+# Frontend session, from frontend/
+npm ci
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8000"
+npm run dev
+```
+
+The frontend supports TXT, JPG, JPEG and PNG receipts. TXT content is read locally. Image OCR runs in the browser with Tesseract.js; the image is not sent to the API, but the reviewed extracted bill text is included in the `/claims/check` request. Tesseract.js downloads its worker and English language data in the browser, so OCR requires browser internet access. OCR is only text extraction and does not make claim decisions.
+
+Successful API results and minimal claim details are stored in the current browser's local history, and dashboard counts use those saved results. The backend does not persist claim decisions or offer a history/statistics endpoint. The optional profile photo is stored locally in IndexedDB. Neither feature syncs between browsers or users. Avoid shared browsers for sensitive claim work and clear local history when appropriate.
+
+Frontend checks and production build:
+
+```powershell
+cd frontend
+npm test
+npx playwright install chromium # one-time local browser setup
+npm run test:e2e
+npm run build
+```
+
+The Playwright suite starts the API with a temporary SQLite database and a local Vite server, then removes the test database during teardown. Its image OCR check uses a generated synthetic receipt and requires network access to Tesseract.js worker/language assets.
+
+## Render deployment
+
+See [the Render deployment guide](docs/render_deployment.md) and the reviewed [Render Blueprint](render.yaml). The API requires an explicitly configured PostgreSQL backend; deployment does not import synthetic benchmark records. Apply the PostgreSQL schema manually to a fresh production database before starting the API. The frontend Static Site requires `VITE_API_BASE_URL` at build time, and the API requires `CORS_ORIGINS` set to the exact frontend origin. The API responds to Render's `/health` check; that endpoint confirms process reachability and does not verify database health.
 
 ## Setup (Windows PowerShell)
 
