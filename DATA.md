@@ -31,3 +31,25 @@ The preparation script reads the JSON, referenced bill text, and SQLite using re
 ## Known synthetic data conditions
 
 The source generator deliberately introduced three missing invoice numbers (CLM-0007, CLM-0029, CLM-0061), two missing business purposes (CLM-0013, CLM-0077), and a duplicate vendor/invoice pair. The duplicate pair is verified from both claims and receipts: both show Metro Cabs / INV-00001; CLM-0001's bill is dated 2026-03-07 for ₹677.15 and CLM-0042's is dated 2026-03-27 for ₹1,016.00. The earlier bill is treated as original, the later bill as duplicate. Vendor/category pairings are not constrained by this synthetic data design and do not independently indicate an error.
+
+## Optional PostgreSQL benchmark runtime
+
+SQLite remains the default application backend. PostgreSQL is supported as an explicitly configured optional backend for the disposable database named `expense_task5b_benchmark`. Follow the setup and cleanup commands in [README.md](README.md); they use Compose project `expense-task5b`, a temporary Compose override, and a localhost-only port. The base Compose service uses database name `expenses`, so do not start it for this benchmark without the documented override.
+
+The verified PostgreSQL 16 migration created `public.claims` and `public.expense_history` and seven indexes including the two primary-key indexes. The approved loader loaded 100 claims and 50,000 history rows. Aggregate checks found 100 unique claim IDs, 50,000 unique history IDs, two null trip purposes, no null amounts, and two-decimal scale for all stored amounts. The loaded database remained separate from the protected SQLite database; labels and split manifests were not used.
+
+Live integration checks exercised the actual PostgreSQL service and API path, the public original/later duplicate pair, and a generated test-only schema for historical matching, blank keys, invalid dates, same-day meal claims and history, current-claim and matching-invoice exclusions, and exact paise aggregation. Public employee and employee/category totals accounted for 50,100 transactions and matched the exact PostgreSQL `NUMERIC` totals. Equivalent synthetic edge cases were compared with an in-memory SQLite fixture; the protected SQLite database was not used for comparison.
+
+The PostgreSQL-focused suite, including live integration, passed 65 tests. The complete suite with PostgreSQL environment variables unset passed 148 tests with two opt-in integration tests skipped; each run reported one existing Starlette deprecation warning.
+
+One PostgreSQL benchmark run reported these before/after median times:
+
+| Query | Before | After | Change | Index selected after |
+| --- | ---: | ---: | ---: | --- |
+| Historical duplicate | 0.9108 ms | 0.8712 ms | -4.3% | `idx_history_vendor_invoice_norm` |
+| Claim-batch duplicate | 2.0616 ms | 1.4104 ms | -31.6% | None |
+| Combined daily meals | 9.0045 ms | 1.0876 ms | -87.9% | `idx_history_employee_expense_date_category_norm` for history only |
+| Employee totals | 21.8499 ms | 18.3927 ms | -15.8% | None |
+| Employee/category totals | 26.3259 ms | 26.1040 ms | -0.8% | None |
+
+The benchmark used five warm-ups and nine samples of ten executions. PostgreSQL selected sequential scans for the claim-batch lookup and employee aggregations, so their lower medians do not demonstrate an index improvement. All measurements are from one local, machine-dependent run. The before/after and live-test schemas were removed after verification; public PostgreSQL source counts and indexes remained unchanged.

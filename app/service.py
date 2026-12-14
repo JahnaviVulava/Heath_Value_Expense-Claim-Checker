@@ -2,9 +2,10 @@ import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from app.config import DATA_DIR
-from app.db import connect
+from app.config import DATABASE_BACKEND, DATA_DIR
+from app.db import connect, connect_postgres
 from app.policy import check_claim
+from app import postgres_queries
 
 LABELS = {"vendor": "VENDOR", "bill_date": "DATE", "invoice_number": "INVOICE", "amount": "AMOUNT", "category": "CATEGORY"}
 _SQLITE_ASCII_WHITESPACE = "char(9) || char(10) || char(11) || char(12) || char(13) || ' '"
@@ -184,9 +185,14 @@ def _same_day_meals(conn, payload: dict) -> Decimal:
 def evaluate_claim(payload: dict, db_path=None) -> dict:
     text, error = _bill_text(payload)
     bill = extract_bill(text) if text is not None else None
-    with connect() as conn:
-        duplicate = _is_duplicate(conn, payload)
-        same_day = _same_day_meals(conn, payload)
+    if DATABASE_BACKEND == "postgresql":
+        with connect_postgres() as conn:
+            duplicate = postgres_queries.is_duplicate(conn, payload)
+            same_day = postgres_queries.same_day_meals(conn, payload)
+    else:
+        with connect() as conn:
+            duplicate = _is_duplicate(conn, payload)
+            same_day = _same_day_meals(conn, payload)
     result = check_claim(payload, duplicate, same_day, bill, error)
     return {"claim_id": payload.get("claim_id"), "decision": result.decision,
             "detected_issues": result.issues, "policy_rules": result.policy_rules,
