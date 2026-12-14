@@ -1,10 +1,18 @@
 import re
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from app.config import DATA_DIR
 from app.db import connect
 from app.policy import check_claim
 
 LABELS = {"vendor": "VENDOR", "bill_date": "DATE", "invoice_number": "INVOICE", "amount": "AMOUNT", "category": "CATEGORY"}
+_SQLITE_ASCII_WHITESPACE = "char(9) || char(10) || char(11) || char(12) || char(13) || ' '"
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _normalized_sql(column: str) -> str:
+    return f"lower(trim({column}, {_SQLITE_ASCII_WHITESPACE}))"
 
 
 def extract_bill(text: str) -> dict:
@@ -40,27 +48,146 @@ def _bill_text(payload: dict) -> tuple[str | None, str | None]:
         return None, "Bill attachment is missing or unreadable"
 
 
+def _normalized_key_part(value) -> str:
+    """Match SQLite lower() plus the same ASCII whitespace trim set."""
+    return str(value or "").strip(" \t\n\r\v\f").translate(_ASCII_LOWER)
+
+
+def _valid_bill_date(value) -> date | None:
+    if value is None or not str(value).strip():
+        return None
+    try:
+        return date.fromisoformat(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _has_invoice_key(payload: dict) -> bool:
+    return bool(_normalized_key_part(payload.get("vendor")) and
+                _normalized_key_part(payload.get("invoice_number")))
+
+
+def _table_columns(conn, table: str) -> set[str]:
+    # Table names are internal constants at every call site.
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _is_duplicate(conn, payload: dict) -> bool:
+    """Return whether this claim is a historical match or a later batch claim.
+
+    The benchmark treats any matching historical invoice as a duplicate. For
+    claim-batch peers, only a peer earlier by valid bill date (or by claim ID
+    for an equal date) makes the candidate a duplicate. Invalid dates are not
+    used to invent an ordering.
+    """
+    if not _has_invoice_key(payload):
+        return False
+
+    vendor = _normalized_key_part(payload["vendor"])
+    invoice = _normalized_key_part(payload["invoice_number"])
+    historical = conn.execute(
+        """SELECT 1
+           FROM expense_history
+           WHERE """ + _normalized_sql("vendor") + " = ? AND " + _normalized_sql("invoice_number") + " = ? LIMIT 1",
+        (vendor, invoice),
+    ).fetchone()
+    if historical:
+        return True
+
+    candidate_date = _valid_bill_date(payload.get("bill_date"))
+    if candidate_date is None:
+        return False
+
+    claim_id = payload.get("claim_id")
+    where = "WHERE " + _normalized_sql("vendor") + " = ? AND " + _normalized_sql("invoice_number") + " = ?"
+    params = [vendor, invoice]
+    if claim_id is not None and str(claim_id).strip():
+        where += " AND claim_id <> ?"
+        params.append(claim_id)
+
+    claim_columns = _table_columns(conn, "claims")
+    if "bill_date" not in claim_columns:
+        # Without the comparison date, a matching peer cannot safely be
+        # classified as earlier or later. Fail closed only when such a peer
+        # exists; a minimal empty test/legacy table has no duplicate evidence.
+        peer = conn.execute("SELECT 1 FROM claims " + where + " LIMIT 1", params).fetchone()
+        if peer:
+            raise sqlite3.OperationalError("claims table needs bill_date to resolve duplicate ordering")
+        return False
+
+    peers = conn.execute("SELECT claim_id, bill_date FROM claims " + where, params).fetchall()
+    for peer in peers:
+        peer_date = _valid_bill_date(peer["bill_date"])
+        if peer_date is None:
+            continue
+        if peer_date < candidate_date:
+            return True
+        if (peer_date == candidate_date and claim_id is not None and
+                str(claim_id).strip() and str(peer["claim_id"]) < str(claim_id)):
+            return True
+    return False
+
+
+def _same_day_meals(conn, payload: dict) -> Decimal:
+    """Sum other same-day meal records, excluding this claim exactly once.
+
+    Amounts are accumulated as integer paise in SQLite to avoid floating point
+    drift at the ₹1,200 boundary. The policy engine adds the current claim's
+    amount after this function returns.
+    """
+    employee_id = payload.get("employee_id")
+    bill_date = payload.get("bill_date")
+    if (str(payload.get("category") or "").strip().lower() != "meal" or
+            employee_id is None or not str(employee_id).strip() or
+            bill_date is None or not str(bill_date).strip()):
+        return Decimal("0")
+
+    history_sql = """SELECT CAST(ROUND(amount * 100.0) AS INTEGER) AS paise
+                    FROM expense_history
+                    WHERE employee_id = ? AND expense_date = ?
+                      AND """ + _normalized_sql("category") + " = 'meal'"
+    params = [employee_id, str(bill_date)]
+
+    # A matching historical row is also the B6 duplicate evidence. Exclude
+    # that same invoice from B8 so the current claim is not counted twice.
+    if _has_invoice_key(payload):
+        history_sql += " AND NOT (" + _normalized_sql("vendor") + " = ? AND " + _normalized_sql("invoice_number") + " = ?)"
+        params.extend((_normalized_key_part(payload["vendor"]), _normalized_key_part(payload["invoice_number"])))
+
+    claim_columns = _table_columns(conn, "claims")
+    required_claim_columns = {"claim_id", "employee_id", "bill_date", "category", "amount"}
+    if required_claim_columns.issubset(claim_columns):
+        claims_sql = """SELECT CAST(ROUND(amount * 100.0) AS INTEGER) AS paise
+                       FROM claims
+                       WHERE employee_id = ? AND bill_date = ?
+                         AND """ + _normalized_sql("category") + " = 'meal'"
+        claims_params = [employee_id, str(bill_date)]
+        claim_id = payload.get("claim_id")
+        if claim_id is not None:
+            claims_sql += " AND claim_id <> ?"
+            claims_params.append(claim_id)
+        aggregate_sql = """SELECT COALESCE(SUM(paise), 0) FROM (
+                           """ + history_sql + " UNION ALL " + claims_sql + " )"
+        aggregate_params = (*params, *claims_params)
+    else:
+        if conn.execute("SELECT 1 FROM claims LIMIT 1").fetchone():
+            raise sqlite3.OperationalError("claims table lacks columns required for meal aggregation")
+        # Allows an empty minimal test database; the configured dataset schema
+        # has all columns and always includes claim-batch aggregation.
+        aggregate_sql = "SELECT COALESCE(SUM(paise), 0) FROM (" + history_sql + ")"
+        aggregate_params = tuple(params)
+
+    row = conn.execute(aggregate_sql, aggregate_params).fetchone()
+    return Decimal(int(row[0])) / Decimal(100)
+
+
 def evaluate_claim(payload: dict, db_path=None) -> dict:
     text, error = _bill_text(payload)
     bill = extract_bill(text) if text is not None else None
     with connect() as conn:
-        vendor, invoice = payload.get("vendor"), payload.get("invoice_number")
-        duplicate = False
-        if vendor and invoice:
-            duplicate = bool(conn.execute(
-                "SELECT 1 FROM expense_history WHERE lower(vendor)=lower(?) AND invoice_number=? LIMIT 1",
-                (vendor, invoice)).fetchone())
-            if not duplicate:
-                duplicate = bool(conn.execute(
-                    "SELECT 1 FROM claims WHERE lower(vendor)=lower(?) AND invoice_number=? AND claim_id<>? LIMIT 1",
-                    (vendor, invoice, payload.get("claim_id"))).fetchone())
-        same_day = 0.0
-        if payload.get("employee_id") and payload.get("bill_date"):
-            same_day = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM expense_history WHERE employee_id=? AND expense_date=? AND lower(category)='meal'",
-                (payload["employee_id"], str(payload["bill_date"]))
-            ).fetchone()[0]
-    result = check_claim(payload, duplicate, float(same_day), bill, error)
+        duplicate = _is_duplicate(conn, payload)
+        same_day = _same_day_meals(conn, payload)
+    result = check_claim(payload, duplicate, same_day, bill, error)
     return {"claim_id": payload.get("claim_id"), "decision": result.decision,
             "detected_issues": result.issues, "policy_rules": result.policy_rules,
             "explanation": result.explanation}

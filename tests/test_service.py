@@ -1,4 +1,10 @@
 from app.service import extract_bill
+from decimal import Decimal
+import sqlite3
+
+import pytest
+
+import app.service as service
 
 
 def test_empty_invoice_does_not_capture_following_amount():
@@ -57,3 +63,270 @@ def test_malformed_unlabeled_line_does_not_create_a_field():
 
     assert "vendor" not in result
     assert result["bill_date"] == "2026-01-01"
+
+
+@pytest.fixture
+def memory_db(monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE expense_history (
+            history_id INTEGER PRIMARY KEY, employee_id TEXT, expense_date TEXT,
+            vendor TEXT, invoice_number TEXT, amount REAL, category TEXT
+        );
+        CREATE TABLE claims (
+            claim_id TEXT PRIMARY KEY, employee_id TEXT, bill_date TEXT,
+            vendor TEXT, invoice_number TEXT, amount REAL, category TEXT
+        );
+        """
+    )
+    monkeypatch.setattr(service, "connect", lambda: conn)
+    return conn
+
+
+def make_payload(**updates):
+    payload = {
+        "claim_id": "NEW-1",
+        "employee_id": "EMP-1",
+        "trip_purpose": "Business meeting",
+        "travel_start": "2026-01-10",
+        "travel_end": "2026-01-10",
+        "vendor": "Example Cafe",
+        "bill_date": "2026-01-10",
+        "invoice_number": "INV-NEW",
+        "amount": 100.0,
+        "category": "other",
+    }
+    payload.update(updates)
+    payload["bill_text"] = (
+        f"VENDOR: {payload.get('vendor') or ''}\n"
+        f"DATE: {payload.get('bill_date') or ''}\n"
+        f"INVOICE: {payload.get('invoice_number') or ''}\n"
+        f"AMOUNT: {payload.get('amount') if payload.get('amount') is not None else ''}\n"
+        f"CATEGORY: {payload.get('category') or ''}\n"
+    )
+    return payload
+
+
+def add_claim(conn, claim_id, employee="EMP-1", expense_date="2026-01-10",
+              vendor="Example Cafe", invoice="INV-NEW", amount=100.0, category="other"):
+    conn.execute(
+        "INSERT INTO claims(claim_id,employee_id,bill_date,vendor,invoice_number,amount,category) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (claim_id, employee, expense_date, vendor, invoice, amount, category),
+    )
+
+
+def add_history(conn, employee="EMP-1", expense_date="2026-01-10",
+                vendor="Example Cafe", invoice="HIST-1", amount=100.0,
+                category="other", history_id=None):
+    conn.execute(
+        "INSERT INTO expense_history(history_id,employee_id,expense_date,vendor,invoice_number,amount,category) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (history_id, employee, expense_date, vendor, invoice, amount, category),
+    )
+
+
+def test_original_claim_survives_later_duplicate(memory_db):
+    add_claim(memory_db, "CLM-0001", expense_date="2026-03-07", vendor="Metro Cabs",
+              invoice="INV-00001", amount=677.15)
+    add_claim(memory_db, "CLM-0042", employee="EMP-2", expense_date="2026-03-27",
+              vendor="Metro Cabs", invoice="INV-00001", amount=1016.0)
+
+    result = service.evaluate_claim(make_payload(
+        claim_id="CLM-0001", employee_id="EMP-8", bill_date="2026-03-07",
+        travel_start="2026-03-07", travel_end="2026-03-07", vendor="Metro Cabs",
+        invoice_number="INV-00001", amount=677.15,
+    ))
+
+    assert result["decision"] == "APPROVE"
+    assert "B6 One reimbursement per invoice" not in result["policy_rules"]
+
+
+def test_later_duplicate_is_rejected_under_b6(memory_db):
+    add_claim(memory_db, "CLM-0001", expense_date="2026-03-07", vendor="Metro Cabs",
+              invoice="INV-00001", amount=677.15)
+    add_claim(memory_db, "CLM-0042", employee="EMP-2", expense_date="2026-03-27",
+              vendor="Metro Cabs", invoice="INV-00001", amount=1016.0)
+
+    result = service.evaluate_claim(make_payload(
+        claim_id="CLM-0042", employee_id="EMP-2", bill_date="2026-03-27",
+        travel_start="2026-03-27", travel_end="2026-03-27", vendor="Metro Cabs",
+        invoice_number="INV-00001", amount=1016.0,
+    ))
+
+    assert result["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in result["policy_rules"]
+    assert "B6" in result["explanation"]
+
+
+def test_vendor_comparison_is_case_insensitive(memory_db):
+    add_claim(memory_db, "OLDER", expense_date="2026-01-09", vendor=" \tgreen cafe \r ", invoice="INV-CASE")
+
+    result = service.evaluate_claim(make_payload(
+        vendor="GREEN CAFE", invoice_number="INV-CASE", bill_date="2026-01-10",
+        travel_start="2026-01-10", travel_end="2026-01-10",
+    ))
+
+    assert result["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in result["policy_rules"]
+
+
+def test_invoice_comparison_trims_surrounding_whitespace(memory_db):
+    add_claim(memory_db, "OLDER", expense_date="2026-01-09", vendor="Example Cafe", invoice=" \tinv-space \r\n")
+
+    result = service.evaluate_claim(make_payload(
+        invoice_number="INV-SPACE", bill_date="2026-01-10",
+        travel_start="2026-01-10", travel_end="2026-01-10",
+    ))
+    assert result["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in result["policy_rules"]
+
+
+@pytest.mark.parametrize("field,value", [("vendor", "  "), ("invoice_number", "\t")])
+def test_missing_vendor_or_invoice_does_not_match_a_peer(memory_db, field, value):
+    add_claim(memory_db, "OLDER", expense_date="2026-01-09")
+    result = service.evaluate_claim(make_payload(**{field: value}))
+
+    assert result["decision"] == "NEEDS_INFO"
+    assert "B6 One reimbursement per invoice" not in result["policy_rules"]
+
+
+def test_same_invoice_from_different_vendors_is_not_duplicate(memory_db):
+    add_claim(memory_db, "OLDER", expense_date="2026-01-09", vendor="Different Cafe", invoice="INV-NEW")
+
+    result = service.evaluate_claim(make_payload())
+
+    assert result["decision"] == "APPROVE"
+    assert "B6 One reimbursement per invoice" not in result["policy_rules"]
+
+
+def test_matching_historical_invoice_is_duplicate(memory_db):
+    add_history(memory_db, vendor="  EXAMPLE CAFE ", invoice=" inv-new ", history_id=1)
+
+    result = service.evaluate_claim(make_payload())
+
+    assert result["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in result["policy_rules"]
+
+
+def test_historical_invoice_match_is_duplicate_even_with_invalid_bill_date(memory_db):
+    add_history(memory_db, vendor="Example Cafe", invoice="INV-NEW", history_id=1)
+
+    result = service.evaluate_claim(make_payload(bill_date="bad-date"))
+
+    assert result["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in result["policy_rules"]
+    assert "B5 Valid dates" in result["policy_rules"]
+
+
+def test_invalid_peer_date_does_not_invent_duplicate_ordering(memory_db):
+    add_claim(memory_db, "BAD-DATE", expense_date="not-a-date", vendor="Example Cafe", invoice="INV-NEW")
+
+    result = service.evaluate_claim(make_payload())
+
+    assert result["decision"] == "APPROVE"
+    assert "B6 One reimbursement per invoice" not in result["policy_rules"]
+
+
+def test_invalid_candidate_date_needs_info_without_batch_duplicate_order(memory_db):
+    add_claim(memory_db, "OLDER", expense_date="2026-01-09", vendor="Example Cafe", invoice="INV-NEW")
+
+    result = service.evaluate_claim(make_payload(bill_date="not-a-date"))
+
+    assert result["decision"] == "NEEDS_INFO"
+    assert "B5 Valid dates" in result["policy_rules"]
+    assert "B6 One reimbursement per invoice" not in result["policy_rules"]
+
+
+def test_same_date_tie_break_uses_claim_id(memory_db):
+    add_claim(memory_db, "CLAIM-A", expense_date="2026-01-10", invoice="INV-NEW")
+    add_claim(memory_db, "CLAIM-B", expense_date="2026-01-10", invoice="INV-NEW")
+    original = service.evaluate_claim(make_payload(claim_id="CLAIM-A"))
+    later = service.evaluate_claim(make_payload(claim_id="CLAIM-B"))
+
+    assert original["decision"] == "APPROVE"
+    assert "B6 One reimbursement per invoice" not in original["policy_rules"]
+    assert later["decision"] == "REJECT"
+    assert "B6 One reimbursement per invoice" in later["policy_rules"]
+
+
+def test_same_day_multiple_claims_and_history_exactly_1200_pass(memory_db):
+    add_history(memory_db, amount=300.0, category="meal", history_id=1)
+    add_claim(memory_db, "OTHER-1", invoice="MEAL-1", amount=500.0, category="meal")
+    add_claim(memory_db, "OTHER-2", invoice="MEAL-2", amount=200.0, category=" MEAL ")
+    add_claim(memory_db, "CURRENT", invoice="CURRENT-MEAL", amount=200.0, category="meal")
+
+    result = service.evaluate_claim(make_payload(
+        claim_id="CURRENT", amount=200.0, category="meal",
+    ))
+
+    assert result["decision"] == "APPROVE"
+    assert "B8 Daily meal ceiling" not in result["policy_rules"]
+
+
+def test_same_day_total_of_1200_01_is_rejected(memory_db):
+    add_history(memory_db, amount=300.01, category="meal", history_id=1)
+    add_claim(memory_db, "OTHER-1", invoice="MEAL-1", amount=500.0, category="meal")
+    add_claim(memory_db, "OTHER-2", invoice="MEAL-2", amount=200.0, category="meal")
+    add_claim(memory_db, "CURRENT", invoice="CURRENT-MEAL", amount=200.0, category="meal")
+
+    result = service.evaluate_claim(make_payload(claim_id="CURRENT", amount=200.0, category="meal"))
+
+    assert result["decision"] == "REJECT"
+    assert "B8 Daily meal ceiling" in result["policy_rules"]
+    assert "₹1200.01" in result["explanation"]
+
+
+def test_other_employees_are_not_included_in_meal_total(memory_db):
+    add_history(memory_db, employee="EMP-OTHER", amount=5000, category="meal", history_id=1)
+    add_claim(memory_db, "OTHER-EMPLOYEE", employee="EMP-OTHER", invoice="OTHER-EMP-MEAL", amount=5000, category="meal")
+    add_history(memory_db, employee="EMP-1", amount=100, category="meal", history_id=2)
+
+    result = service.evaluate_claim(make_payload(amount=200, category="meal"))
+
+    assert result["decision"] == "APPROVE"
+    assert "B8 Daily meal ceiling" not in result["policy_rules"]
+
+
+def test_other_dates_are_not_included_in_meal_total(memory_db):
+    add_history(memory_db, expense_date="2026-01-09", amount=5000, category="meal", history_id=1)
+    add_claim(memory_db, "OTHER-DATE", expense_date="2026-01-09", invoice="OLD-DATE-MEAL", amount=5000, category="meal")
+
+    result = service.evaluate_claim(make_payload(amount=200, category="meal"))
+
+    assert result["decision"] == "APPROVE"
+    assert "B8 Daily meal ceiling" not in result["policy_rules"]
+
+
+def test_nonmeal_categories_are_not_included_in_daily_meals(memory_db):
+    add_history(memory_db, amount=10000, category="hotel", history_id=1)
+    add_claim(memory_db, "CAB-OTHER", invoice="CAB-INV", amount=10000, category="cab")
+    add_claim(memory_db, "OTHER-MEAL", invoice="OTHER-MEAL-INV", amount=100, category="meal")
+
+    result = service.evaluate_claim(make_payload(amount=200, category="meal"))
+
+    assert result["decision"] == "APPROVE"
+    assert "B8 Daily meal ceiling" not in result["policy_rules"]
+
+
+def test_current_claim_is_excluded_from_claim_sum_then_added_once(memory_db):
+    add_history(memory_db, amount=300, category="meal", history_id=1)
+    add_claim(memory_db, "OTHER", invoice="OTHER-MEAL", amount=600, category="meal")
+    add_claim(memory_db, "CURRENT", amount=300, category="meal")
+
+    result = service.evaluate_claim(make_payload(claim_id="CURRENT", amount=300, category="meal"))
+
+    assert result["decision"] == "APPROVE"
+    assert "B8 Daily meal ceiling" not in result["policy_rules"]
+
+
+def test_matching_history_row_is_not_counted_again_in_meal_sum(memory_db):
+    add_history(memory_db, vendor="Example Cafe", invoice="INV-NEW", amount=300,
+                category="meal", history_id=1)
+    add_history(memory_db, vendor="Another Cafe", invoice="HIST-2", amount=600,
+                category="meal", history_id=2)
+    payload = make_payload(amount=300, category="meal")
+
+    assert service._same_day_meals(memory_db, payload) == Decimal("600")
