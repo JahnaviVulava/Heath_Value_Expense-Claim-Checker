@@ -76,7 +76,7 @@ def get_employee_grade(company_id: str, employee_id: str) -> str | None:
 
 _CLAIM_VIEW_SQL = (
     "SELECT c.claim_record_id AS persistent_claim_id, c.client_claim_id AS claim_id, "
-    "c.employee_id, c.category, c.amount_paise, c.trip_purpose, c.travel_start, c.travel_end, "
+        "c.employee_id, c.category, c.manager_approval_reference, c.train_class, c.amount_paise, c.trip_purpose, c.travel_start, c.travel_end, "
     "c.vendor, c.bill_date, c.invoice_number, c.workflow_status, c.review_flags_json, "
     "d.decision, d.explanation, d.detected_issues_json, d.policy_rules_json, "
     "r.original_filename AS receipt_filename, r.content_type AS receipt_content_type, "
@@ -88,7 +88,7 @@ _CLAIM_VIEW_SQL = (
 
 def _claim_view(row) -> dict:
     result = {key: row[key] for key in (
-        "persistent_claim_id", "claim_id", "employee_id", "category", "amount_paise",
+        "persistent_claim_id", "claim_id", "employee_id", "category", "manager_approval_reference", "train_class", "amount_paise",
         "trip_purpose", "travel_start", "travel_end", "vendor", "bill_date", "invoice_number",
         "workflow_status", "decision", "explanation", "receipt_filename", "receipt_content_type",
         "receipt_source_type",
@@ -355,7 +355,7 @@ def persist_submission(
         columns = (
             "claim_record_id, company_id, employee_pk, employee_id, department_id, client_claim_id, "
             "idempotency_key, request_hash, employee_grade, trip_purpose, travel_start, travel_end, "
-            "vendor, bill_date, invoice_number, amount_paise, category, workflow_status, review_flags_json, created_at, updated_at"
+            "vendor, bill_date, invoice_number, amount_paise, category, manager_approval_reference, train_class, workflow_status, review_flags_json, created_at, updated_at"
         )
         values = [
             claim_record_id, data["company_id"], employee_pk, data["employee_id"], department_id,
@@ -363,6 +363,7 @@ def persist_submission(
             data.get("trip_purpose"), _date_value(data.get("travel_start")),
             _date_value(data.get("travel_end")), data.get("vendor"), _date_value(data.get("bill_date")),
             data.get("invoice_number"), _paise(data.get("amount")), data.get("category"),
+            data.get("manager_approval_reference"), data.get("train_class"),
             "SUBMITTED", json.dumps(new_review_flags, ensure_ascii=False), timestamp, timestamp,
         ]
         placeholders = ", ".join([p] * len(values))

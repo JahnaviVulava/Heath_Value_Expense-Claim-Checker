@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -88,20 +88,23 @@ def _client():
 
 
 def _payload(**changes):
+    today = datetime.now(timezone.utc).date().isoformat()
     data = {
         "company_id": "co-test",
         "claim_id": "CLIENT-1",
         "employee_id": "EMP-1",
         "employee_grade": "G5",
         "trip_purpose": "Business meeting",
-        "travel_start": "2026-04-10",
-        "travel_end": "2026-04-10",
+        "travel_start": today,
+        "travel_end": today,
         "vendor": "Cafe",
-        "bill_date": "2026-04-10",
+        "bill_date": today,
         "invoice_number": "INV-1",
         "amount": "43.21",
         "category": "meal",
-        "bill_text": "VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: INV-1\nTOTAL: ₹43.21",
+        "manager_approval_reference": "TEST-APPROVAL",
+        "train_class": "3A",
+        "bill_text": f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-1\nTOTAL: ₹43.21",
         "receipt_filename": "receipt.txt",
         "receipt_content_type": "text/plain",
     }
@@ -323,7 +326,8 @@ def test_authenticated_claim_rejects_receipt_paths_and_never_calls_filesystem_re
     ("1200.00", 120000, "APPROVE"),
 ])
 def test_persistent_amounts_keep_exact_paise_and_policy_boundaries(app_db, amount, expected_paise, decision):
-    bill_text = f"VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: AMOUNT-{amount}\nTOTAL: ₹{amount}"
+    today = datetime.now(timezone.utc).date().isoformat()
+    bill_text = f"VENDOR: Cafe\nDATE: {today}\nINVOICE: AMOUNT-{amount}\nTOTAL: ₹{amount}"
     payload = _payload(claim_id=f"AMOUNT-{amount}", invoice_number=f"AMOUNT-{amount}",
                        amount=amount, bill_text=bill_text)
     result = _client().post("/claims", json=payload)
@@ -346,11 +350,12 @@ def test_persistent_api_rejects_more_than_two_decimal_places(app_db):
 
 def test_operational_daily_meals_are_aggregated_and_current_claim_added_once(app_db):
     client = _client()
+    today = datetime.now(timezone.utc).date().isoformat()
     first = client.post("/claims", json=_payload(claim_id="MEAL-700", invoice_number="INV-700", amount="700.00",
-                                                    bill_text="VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: INV-700\nTOTAL: ₹700.00"))
+                                                    bill_text=f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-700\nTOTAL: ₹700.00"))
     second = client.post("/claims", json=_payload(claim_id="MEAL-501", amount="501.00",
                                                      invoice_number="INV-501",
-                                                     bill_text="VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: INV-501\nTOTAL: ₹501.00"))
+                                                     bill_text=f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-501\nTOTAL: ₹501.00"))
     assert first.status_code == second.status_code == 200
     assert first.json()["decision"] == "APPROVE"
     assert second.json()["decision"] == "REJECT"
@@ -359,20 +364,21 @@ def test_operational_daily_meals_are_aggregated_and_current_claim_added_once(app
 
 @pytest.mark.parametrize("saved_decision", ["REJECT", "NEEDS_INFO"])
 def test_b8_counts_prior_submitted_claims_without_treating_them_as_payments(app_db, monkeypatch, saved_decision):
+    today = datetime.now(timezone.utc).date().isoformat()
     evaluator = claim_submission.evaluate_operational_claim
     monkeypatch.setattr(claim_submission, "evaluate_operational_claim",
                         lambda _payload, _duplicate, _meals: _policy_result(saved_decision))
     first = _client().post(
         "/claims", json=_payload(claim_id=f"PRIOR-{saved_decision}", invoice_number="INV-PRIOR",
                                   amount="700.00",
-                                  bill_text="VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: INV-PRIOR\nTOTAL: ₹700.00"),
+                                  bill_text=f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-PRIOR\nTOTAL: ₹700.00"),
     )
     assert first.json()["decision"] == saved_decision
     monkeypatch.setattr(claim_submission, "evaluate_operational_claim", evaluator)
     second = _client().post(
         "/claims", json=_payload(claim_id="CURRENT-501", invoice_number="INV-CURRENT",
                                   amount="501.00",
-                                  bill_text="VENDOR: Cafe\nDATE: 2026-04-10\nINVOICE: INV-CURRENT\nTOTAL: ₹501.00"),
+                                  bill_text=f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-CURRENT\nTOTAL: ₹501.00"),
     )
     assert second.json()["decision"] == "REJECT"
     assert "B8 Daily meal ceiling" in second.json()["policy_rules"]
@@ -380,14 +386,18 @@ def test_b8_counts_prior_submitted_claims_without_treating_them_as_payments(app_
 
 def test_operational_duplicate_detection_uses_normalized_keys_and_bill_date_order(app_db):
     client = _client()
-    later = client.post("/claims", json=_payload(claim_id="DUP-LATER", bill_date="2026-04-11",
-                                                    travel_start="2026-04-11", travel_end="2026-04-11",
-                                                    bill_text="VENDOR: Cafe\nDATE: 2026-04-11\nINVOICE: INV-1\nTOTAL: ₹43.21"))
+    current_date = datetime.now(timezone.utc).date()
+    today = current_date.isoformat()
+    tomorrow = (current_date + timedelta(days=1)).isoformat()
+    later = client.post("/claims", json=_payload(claim_id="DUP-LATER", bill_date=today,
+                                                    travel_start=today, travel_end=today,
+                                                    bill_text=f"VENDOR: Cafe\nDATE: {today}\nINVOICE: INV-1\nTOTAL: ₹43.21"))
     earlier = client.post("/claims", json=_payload(claim_id="DUP-EARLIER", vendor="  CAFE ",
                                                       invoice_number=" inv-1 "))
     duplicate = client.post("/claims", json=_payload(claim_id="DUP-LAST", vendor="cafe",
-                                                        invoice_number="INV-1", bill_date="2026-04-12",
-                                                        travel_start="2026-04-12", travel_end="2026-04-12"))
+                                                        invoice_number="INV-1", bill_date=tomorrow,
+                                                        travel_start=tomorrow, travel_end=tomorrow,
+                                                        bill_text=f"VENDOR: Cafe\nDATE: {tomorrow}\nINVOICE: INV-1\nTOTAL: ₹43.21"))
     assert later.json()["decision"] == "APPROVE"
     assert earlier.json()["decision"] == "REJECT"
     assert any(flag["code"] == "B6_ORDERING_REVIEW" for flag in earlier.json()["review_flags"])
@@ -417,8 +427,9 @@ def _ordered_invoice_payload(claim_id, bill_date):
 
 def test_same_date_reverse_claim_id_submission_flags_conflict_without_rewriting_prior_decision(app_db):
     client = _client()
-    first = client.post("/claims", json=_ordered_invoice_payload("Z-CLAIM", "2026-04-10"))
-    later = client.post("/claims", json=_ordered_invoice_payload("A-CLAIM", "2026-04-10"))
+    today = datetime.now(timezone.utc).date().isoformat()
+    first = client.post("/claims", json=_ordered_invoice_payload("Z-CLAIM", today))
+    later = client.post("/claims", json=_ordered_invoice_payload("A-CLAIM", today))
     assert first.json()["decision"] == "APPROVE"
     assert later.json()["decision"] == "REJECT"
     assert {flag["code"] for flag in later.json()["review_flags"]} == {
@@ -442,8 +453,9 @@ def test_same_date_reverse_claim_id_submission_flags_conflict_without_rewriting_
 
 def test_earlier_bill_date_submitted_later_is_rejected_and_both_claims_flagged(app_db):
     client = _client()
-    first = client.post("/claims", json=_ordered_invoice_payload("LATER-DATE", "2026-04-11"))
-    earlier = client.post("/claims", json=_ordered_invoice_payload("EARLIER-DATE", "2026-04-10"))
+    today = datetime.now(timezone.utc).date()
+    first = client.post("/claims", json=_ordered_invoice_payload("LATER-DATE", (today + timedelta(days=1)).isoformat()))
+    earlier = client.post("/claims", json=_ordered_invoice_payload("EARLIER-DATE", today.isoformat()))
     assert first.json()["decision"] == "APPROVE"
     assert earlier.json()["decision"] == "REJECT"
     assert "B6_ORDERING_REVIEW" in {flag["code"] for flag in earlier.json()["review_flags"]}

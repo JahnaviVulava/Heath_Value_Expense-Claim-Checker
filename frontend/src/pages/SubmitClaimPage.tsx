@@ -209,7 +209,10 @@ export function SubmitClaimPage({ onResult, onSubmit, employeeId, membershipId }
       claim_id: current.claim_id.trim(), employee_id: current.employee_id.trim(), employee_grade: current.employee_grade.trim() || 'standard',
       trip_purpose: current.trip_purpose.trim(), travel_start: current.travel_start, travel_end: current.travel_end,
       vendor: current.vendor.trim(), bill_date: current.bill_date, invoice_number: current.invoice_number.trim(),
-      amount: Number(current.amount), category: current.category, bill_text: current.bill_text,
+      amount: Number(current.amount), category: current.category,
+      manager_approval_reference: current.manager_approval_reference.trim() || undefined,
+      train_class: current.category === 'train' ? current.train_class || undefined : undefined,
+      bill_text: current.bill_text,
     }
     setBusy(true)
     setError('')
@@ -295,6 +298,8 @@ export function SubmitClaimPage({ onResult, onSubmit, employeeId, membershipId }
               <Field label="Invoice number" name="invoice_number" value={values.invoice_number} error={errors.invoice_number} update={update}/>
               <Field label="Amount (₹)" name="amount" type="number" value={values.amount} error={errors.amount} update={update} min="0" step="0.01"/>
               <div><label htmlFor="category" className="field-label">Expense category<span className="ml-1 text-rose-600" aria-hidden="true">*</span></label><select id="category" value={values.category} aria-invalid={Boolean(errors.category)} aria-describedby={errors.category ? 'category-error' : undefined} onChange={(event) => update('category', event.target.value)} className="field-control"><option value="">Select a category</option>{['meal', 'hotel', 'cab', 'flight', 'train', 'other'].map((category) => <option key={category} value={category}>{category[0].toUpperCase() + category.slice(1)}</option>)}</select><FieldError error={errors.category} id="category-error"/></div>
+              {values.category === 'train' && <div><label htmlFor="train_class" className="field-label">Train class<span className="ml-1 text-rose-600" aria-hidden="true">*</span></label><select id="train_class" value={values.train_class} onChange={(event) => update('train_class', event.target.value)} className="field-control"><option value="">Select ticket class</option>{['SL', 'CC', '3A', '2A', 'EC', '1A'].map((value) => <option key={value} value={value}>{value}</option>)}</select><p className="mt-1 text-xs text-slate-500">Required for the train-class eligibility check.</p></div>}
+              <Field label="Manager approval reference (if applicable)" name="manager_approval_reference" value={values.manager_approval_reference} update={update} required={false} placeholder="Reference for weekend expense or train upgrade"/>
             </div>
             <p className="mt-4 text-xs text-slate-500">Bill date must fall within the travel period. Amount must be greater than zero.</p>
           </section>
@@ -334,6 +339,8 @@ function summaryRows(values: ClaimFormValues) {
     ['Business purpose', values.trip_purpose], ['Travel period', `${values.travel_start} to ${values.travel_end}`],
     ['Bill date', values.bill_date], ['Vendor', values.vendor], ['Invoice number', values.invoice_number],
     ['Amount', `₹${Number(values.amount).toFixed(2)}`], ['Category', titleCase(values.category)],
+    ...(values.train_class ? [['Train class', values.train_class]] : []),
+    ...(values.manager_approval_reference ? [['Manager approval reference', values.manager_approval_reference]] : []),
   ]
 }
 

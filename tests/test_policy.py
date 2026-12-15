@@ -5,7 +5,6 @@ from app.policy import check_claim
 from app.main import app
 from fastapi.testclient import TestClient
 import app.service as service
-from pathlib import Path
 
 
 def claim(**updates):
@@ -61,10 +60,16 @@ def test_endpoint_uses_database_without_writing(monkeypatch):
     assert result["decision"] == "APPROVE"
     assert testdb.execute("SELECT count(*) FROM claims").fetchone()[0] == 0
 
-def test_existing_project_relative_bill_path_loads():
-    root = Path(service.DATA_DIR).parent
-    text, error = service._bill_text({"bill_text_path": "data/bills/CLM-0001.txt"})
-    assert error is None and text and text.startswith("VENDOR:")
+def test_project_relative_bill_path_loads_from_isolated_fixture(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    bills_dir = data_dir / "bills"
+    bills_dir.mkdir(parents=True)
+    (bills_dir / "demo.txt").write_text("VENDOR: Fixture Cafe\n", encoding="utf-8")
+    monkeypatch.setattr(service, "DATA_DIR", data_dir)
+
+    text, error = service._bill_text({"bill_text_path": "data/bills/demo.txt"})
+
+    assert error is None and text == "VENDOR: Fixture Cafe\n"
 
 
 def test_missing_required_purpose_and_travel_dates_use_b1():

@@ -41,7 +41,7 @@ export function ResultPage({ result, claim, storageWarning = false, loadAIExplan
       <Icon size={48} className="mx-auto" />
       <h2 className="mt-3 text-2xl font-extrabold">{decision === 'NEEDS_INFO' ? 'NEEDS INFORMATION' : decision}</h2>
       <p className="mx-auto mt-2 max-w-2xl text-sm leading-relaxed">{result.explanation}</p>
-      <p className="mt-3 text-xs font-semibold uppercase tracking-wide">Deterministic B0–B8 policy decision</p>
+      <p className="mt-3 text-xs font-semibold uppercase tracking-wide">Deterministic policy decision (B0–B11)</p>
     </section>
 
     <section aria-labelledby="ai-explanation-title" className="panel-card mb-5 p-5 sm:p-6">
@@ -55,7 +55,7 @@ export function ResultPage({ result, claim, storageWarning = false, loadAIExplan
         {aiLoading ? 'Loading the company-scoped explanation…' : aiError || ai?.plain_language_explanation || 'AI explanation is not available yet. The deterministic result above remains authoritative.'}
       </p>
       {ai && <>
-        {ai.ai_generated && <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-indigo-700">AI-generated content · does not change the B0–B8 decision</p>}
+        {ai.ai_generated && <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-indigo-700">AI-generated content · does not change the deterministic policy decision</p>}
         {ai.detected_issues.length > 0 && <div className="mt-4"><h4 className="text-sm font-semibold">Confirmed deterministic findings</h4><ul className="mt-2 list-inside list-disc space-y-1 text-sm text-slate-700">{ai.detected_issues.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
         {ai.findings.length > 0 && <div className="mt-4"><h4 className="text-sm font-semibold">Policy findings explained</h4><ul className="mt-2 space-y-2 text-sm text-slate-700">{ai.findings.map((item, index) => <li key={`${item.rule_reference}-${index}`}><strong>{item.rule_reference}:</strong> {item.explanation}</li>)}</ul></div>}
         {ai.missing_information.length > 0 && <StringList title="Missing information" items={ai.missing_information} />}

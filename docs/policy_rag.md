@@ -1,6 +1,6 @@
 # Company policy RAG and optional local explanations
 
-The B0–B8 policy engine remains the sole source of `APPROVE`, `REJECT`, and `NEEDS_INFO`. The optional AI feature runs only after a saved operational decision is read. It cannot change the decision and its generated text is advisory.
+The deterministic policy engine remains the sole source of `APPROVE`, `REJECT`, and `NEEDS_INFO`: benchmark evaluation uses B0–B8, and authenticated operational submissions add B9–B11. The optional AI feature runs only after a saved operational decision is read. It cannot change the decision and its generated text is advisory.
 
 ## Local dependencies and models
 
@@ -26,7 +26,7 @@ Ollama model names, endpoint, and timeout are configurable with `OLLAMA_MODEL`, 
 
 ## Operational schema and document management
 
-`app_policy_documents` and `app_policy_chunks` are part of operational migration `006_policy_rag`. The migration is not run automatically. Follow the existing separate operational database setup in README, then explicitly apply migrations with `python scripts/migrate_operational.py` and the exact target confirmation for PostgreSQL. Never point `APP_DATABASE_URL` at the benchmark `DATABASE_URL`.
+`app_policy_documents` and `app_policy_chunks` are part of operational migration `006_policy_rag`. The migration is not run automatically. Follow the existing separate operational database setup in README, then explicitly apply migrations with `python -m scripts.migrate_operational` and the exact target confirmation for PostgreSQL. Never point `APP_DATABASE_URL` at the benchmark `DATABASE_URL`.
 
 Policy management is an operator CLI, not a public HTTP upload API. It requires an existing company and explicit database confirmation. Keep source policies in an access-controlled operator directory; they are copied as extracted text and embeddings to that company's operational records. `source_name` identifies a versioned policy file: the same company/name/content/model is a no-op; changed content or embedding model replaces its old chunks transactionally. `delete` scopes by both company and document ID.
 
@@ -43,7 +43,7 @@ For PostgreSQL, pass its exact connected database name to `--confirm-target`. PD
 
 The authorized `GET /claims/{claim_id}/ai-explanation` requires the existing claim-read authorization. Employee reads are restricted to their own claims; Finance and Admin reads are limited to their company. The company ID is taken from the authenticated server-side principal. Each retrieval SQL query filters both chunk and document rows by that company ID.
 
-The endpoint reads the saved decision, findings, and receipt text, retrieves up to five relevant company policy chunks, and asks local Ollama for a Pydantic-validated JSON explanation. Citations are chunk IDs from retrieval, not model-invented document paths. Model output cannot supply or change a decision. Unknown chunk citations or B0–B8 references fall back to the deterministic explanation. Disabled AI, missing relevant sections, embedding errors, Ollama errors, and malformed responses are reported with explicit status values. The endpoint is separate from `POST /claims`; no AI error can roll back or duplicate a submitted claim. AI explanations are generated on request and are not persisted.
+The endpoint reads the saved decision, findings, and receipt text, retrieves up to five relevant company policy chunks, and asks local Ollama for a Pydantic-validated JSON explanation. Citations are chunk IDs from retrieval, not model-invented document paths. Model output cannot supply or change a decision. Unknown chunk citations or B0–B11 references fall back to the deterministic explanation. Disabled AI, missing relevant sections, embedding errors, Ollama errors, and malformed responses are reported with explicit status values. The endpoint is separate from `POST /claims`; no AI error can roll back or duplicate a submitted claim. AI explanations are generated on request and are not persisted.
 
 Configure via process environment (the application does not load `.env` automatically):
 

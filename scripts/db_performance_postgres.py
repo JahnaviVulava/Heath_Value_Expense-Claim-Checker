@@ -7,12 +7,14 @@ only to the after-index schema. Temporary schemas are removed on exit.
 
 import argparse
 import json
+import platform
 import re
 import statistics
 import sys
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -151,6 +153,13 @@ def _service_query_cases(connection, schema):
     if history_row is None or claim_row is None or meal_row is None:
         raise BenchmarkError("Benchmark tables lack a nonblank invoice key or meal claim needed for query parameters.")
 
+    history_date_row = connection.execute(
+        "SELECT employee_id, expense_date FROM " + _qualified(schema, "expense_history")
+        + " WHERE employee_id IS NOT NULL AND expense_date IS NOT NULL LIMIT 1"
+    ).fetchone()
+    if history_date_row is None:
+        raise BenchmarkError("Benchmark history has no employee/date row for date-range lookup.")
+
     history_vendor = _normalized_value(history_row["vendor"])
     history_invoice = _normalized_value(history_row["invoice_number"])
     claim_vendor = _normalized_value(claim_row["vendor"])
@@ -165,6 +174,15 @@ def _service_query_cases(connection, schema):
          meal_row["employee_id"], meal_row["bill_date"], meal_row["claim_id"])
     )
     return [
+        QueryCase(
+            "employee_date_range_lookup",
+            "SELECT history_id, employee_id, expense_date, amount FROM "
+            + _qualified(schema, "expense_history")
+            + " WHERE employee_id = %s AND expense_date >= %s AND expense_date <= %s "
+              "ORDER BY expense_date, history_id",
+            (history_date_row["employee_id"], history_date_row["expense_date"] - timedelta(days=30),
+             history_date_row["expense_date"] + timedelta(days=30)),
+        ),
         QueryCase("historical_duplicate_lookup", _history_duplicate_sql(schema),
                   (history_vendor, history_invoice)),
         QueryCase("claim_batch_duplicate_lookup", _claim_batch_sql(schema),
@@ -183,6 +201,8 @@ def _decode_explain_row(row):
     """Extract PostgreSQL's JSON plan from common psycopg row shapes."""
     value = row
     if isinstance(row, dict):
+        if "Plan" in row:
+            return row
         value = row.get("QUERY PLAN", row.get("query plan", next(iter(row.values()), None)))
     elif isinstance(row, (tuple, list)) and len(row) == 1:
         value = row[0]
@@ -263,9 +283,16 @@ def measure_timing(connection, query, warmups=WARMUPS, samples=SAMPLES,
 def _run_case(connection, query):
     explain_sql = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query.sql
     explain_row = connection.execute(explain_sql, query.params).fetchone()
-    plan = summarize_plan(explain_row)
+    document = _decode_explain_row(explain_row)
+    plan = summarize_plan(document)
     timing = measure_timing(connection, query)
-    return {"plan": plan, "timing": timing}
+    return {
+        "sql": query.sql,
+        "parameters": [str(value) for value in query.params],
+        "raw_explain_analyze_json": document,
+        "plan_summary": plan,
+        "timing": timing,
+    }
 
 
 def _read_only_transaction(connection):
@@ -404,7 +431,7 @@ def _print_results(results):
     for name in results["before"]:
         for stage in ("before", "after"):
             item = results[stage][name]
-            plan, timing = item["plan"], item["timing"]
+            plan, timing = item["plan_summary"], item["timing"]
             print(f"\n{stage.upper()} — {name}")
             print(f"  EXPLAIN planning/execution: {plan['planning_time_ms']} / {plan['execution_time_ms']} ms")
             print(f"  Shared buffers: hits={plan['shared_hit_blocks']}, reads={plan['shared_read_blocks']}")
@@ -425,6 +452,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-target", required=True, metavar="DATABASE",
                         help=f"confirm the exact target database ({TARGET_DATABASE_NAME})")
+    parser.add_argument("--output", type=Path,
+                        help="write raw plans/results under docs/query_plans (defaults to a unique JSON filename)")
     args = parser.parse_args(argv)
     connection = None
     try:
@@ -441,7 +470,33 @@ def main(argv=None):
             connection = psycopg.connect(DATABASE_URL, row_factory=psycopg.rows.dict_row)
         except Exception:
             raise BenchmarkError("PostgreSQL benchmark connection failed; credentials were not displayed.") from None
+        actual_database = connection.execute("SELECT current_database() AS name").fetchone()["name"]
+        if actual_database != TARGET_DATABASE_NAME:
+            raise BenchmarkError("Connected database did not match the confirmed synthetic benchmark target.")
+        postgres_version = connection.execute("SELECT version() AS version").fetchone()["version"]
         results = benchmark(connection, migration_text)
+        output_path = args.output
+        if output_path is None:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            output_path = ROOT / "docs" / "query_plans" / f"postgres_synthetic_{stamp}_{uuid.uuid4().hex[:8]}.json"
+        elif not output_path.is_absolute():
+            output_path = ROOT / output_path
+        query_plan_dir = (ROOT / "docs" / "query_plans").resolve()
+        output_path = output_path.resolve()
+        if not output_path.is_relative_to(query_plan_dir):
+            raise BenchmarkError("Output path must stay under docs/query_plans.")
+        if output_path.exists():
+            raise BenchmarkError("Refusing to overwrite an existing query-plan evidence file.")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        evidence = {
+            "database": actual_database,
+            "postgresql_version": postgres_version,
+            "platform": platform.platform(),
+            "timing_methodology": {"warmups": WARMUPS, "samples": SAMPLES,
+                                   "executions_per_sample": EXECUTIONS_PER_SAMPLE},
+            **results,
+        }
+        output_path.write_text(json.dumps(evidence, indent=2, default=str) + "\n", encoding="utf-8")
         _print_results(results)
     except BenchmarkError as exc:
         raise SystemExit(str(exc)) from None
@@ -456,6 +511,7 @@ def main(argv=None):
             except Exception:
                 pass
     print("Temporary benchmark schemas were removed; public source tables were not modified.")
+    print(f"Raw EXPLAIN JSON and timing results saved to {output_path.relative_to(ROOT)}.")
 
 
 if __name__ == "__main__":

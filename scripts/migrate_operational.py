@@ -33,6 +33,10 @@ MIGRATIONS = (
         "sqlite": ROOT / "scripts" / "migrations" / "operational" / "sqlite" / "006_policy_rag.sql",
         "postgresql": ROOT / "scripts" / "migrations" / "operational" / "postgresql" / "006_policy_rag.sql",
     }),
+    ("007_kickoff_policy", {
+        "sqlite": ROOT / "scripts" / "migrations" / "operational" / "sqlite" / "007_kickoff_policy.sql",
+        "postgresql": ROOT / "scripts" / "migrations" / "operational" / "postgresql" / "007_kickoff_policy.sql",
+    }),
 )
 
 

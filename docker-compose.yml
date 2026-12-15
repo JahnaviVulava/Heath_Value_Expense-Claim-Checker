@@ -1,14 +1,22 @@
-# Optional PostgreSQL service for the hackathon implementation.
+# Optional isolated local operational PostgreSQL service. It is deliberately
+# distinct from the benchmark database and binds only to loopback.
 services:
   db:
-    image: postgres:16
+    image: postgres:16.6
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: expenses
-      POSTGRES_USER: expenses_user
-      POSTGRES_PASSWORD: local_dev_only
+      POSTGRES_DB: ${APP_POSTGRES_DB:-expense_app_local_dev}
+      POSTGRES_USER: ${APP_POSTGRES_USER:-expense_app}
+      POSTGRES_PASSWORD: ${APP_POSTGRES_PASSWORD:?Set APP_POSTGRES_PASSWORD in the process environment or ignored .env file}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${APP_POSTGRES_PORT:-5433}:5432"
     volumes:
-      - expense_pgdata:/var/lib/postgresql/data
+      - expense_app_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 volumes:
-  expense_pgdata:
+  expense_app_pgdata:

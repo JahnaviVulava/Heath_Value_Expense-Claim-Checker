@@ -90,7 +90,7 @@ test('dashboard shows actual local counts and no fabricated claims', () => {
 
 test('submit page renders supported schema fields and text-only bill entry', () => {
   const page = html(SubmitClaimPage, { onResult() {} })
-  for (const field of ['claim_id', 'employee_id', 'employee_grade', 'trip_purpose', 'travel_start', 'travel_end', 'vendor', 'bill_date', 'invoice_number', 'amount', 'category', 'bill_text']) {
+  for (const field of ['claim_id', 'employee_id', 'employee_grade', 'trip_purpose', 'travel_start', 'travel_end', 'vendor', 'bill_date', 'invoice_number', 'amount', 'category', 'manager_approval_reference', 'bill_text']) {
     assert.match(page, new RegExp(`id="${field}"`), `${field} should be present`)
   }
   assert.match(page, /\.txt,.jpg,.jpeg,.png,text\/plain,image\/jpeg,image\/png/)
@@ -114,7 +114,7 @@ test('history page is explicit that records are not persisted', () => {
 
 test('claim result preserves deterministic decision and labels AI explanation as advisory',()=>{
  const page=html(ResultPage,{result:{claim_id:'C-1',decision:'REJECT',detected_issues:['B6 duplicate'],policy_rules:['B6'],explanation:'Duplicate invoice'},claim:null,onNavigate(){},onNew(){}})
- assert.match(page,/REJECT/);assert.match(page,/Deterministic B0–B8 policy decision/);assert.match(page,/AI explanation/);assert.match(page,/Advisory only/)
+ assert.match(page,/REJECT/);assert.match(page,/Deterministic policy decision \(B0–B11\)/);assert.match(page,/AI explanation/);assert.match(page,/Advisory only/)
 })
 
 test('about page explains benchmark rules and project stack', () => {

@@ -191,9 +191,11 @@ export function logout({ baseUrl, fetchImpl = fetch, csrfCookieName, csrfHeaderN
 
 export async function submitAuthenticatedClaim(payload, { baseUrl, fetchImpl = fetch, csrfCookieName, csrfHeaderName } = {}) {
   // Identity and grade are derived by the server from the authenticated membership.
-  const { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category, bill_text } = payload
+  const { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category,
+    manager_approval_reference, train_class, bill_text } = payload
   return authRequest('/claims', {
     method: 'POST', baseUrl, fetchImpl, csrfCookieName, csrfHeaderName,
-    payload: { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category, bill_text },
+    payload: { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category,
+      manager_approval_reference, train_class, bill_text },
   })
 }

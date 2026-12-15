@@ -1,5 +1,5 @@
 import sqlite3
-from pathlib import Path
+import re
 import pytest
 
 import psycopg
@@ -47,6 +47,19 @@ def post_actual_check(payload):
     from fastapi.testclient import TestClient
 
     return TestClient(app).post("/claims/check", json=payload)
+
+
+def test_version_endpoint_reports_real_git_sha_or_null_and_configured_model(monkeypatch):
+    import app.main as main
+
+    response = TestClient(main.app).get("/version")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["app_version"] == main.app.version
+    assert body["git_commit_sha"] is None or re.fullmatch(r"[0-9a-f]{40}", body["git_commit_sha"])
+    assert body["model_identifier"] == main.OLLAMA_MODEL
+    assert body["embedding_model_identifier"] == main.RAG_EMBEDDING_MODEL
+    assert body["ai_explanations_enabled"] is main.AI_EXPLANATIONS_ENABLED
 
 
 def test_api_accepts_explicit_receipt_total_and_employee_category_without_printed_category(isolated_api_db):
@@ -208,31 +221,8 @@ def test_api_excludes_matching_historical_invoice_from_b8_sum(isolated_api_db):
     assert "B8 Daily meal ceiling" not in result["policy_rules"]
 
 
-def test_api_rejects_a_verified_historical_invoice_in_disposable_db(isolated_api_db):
-    """Read one valid key from the benchmark DB, then test against a temp copy.
-
-    The source connection is opened read-only and the selected key is never
-    printed. Only a matching row is inserted into this test's in-memory DB.
-    """
-    import app.config as config
-
-    source_path = Path(config.DATABASE_PATH)
-    if not source_path.is_file():
-        pytest.skip("Benchmark history database is unavailable for the historical-key integration test.")
-    source = sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True)
-    try:
-        source.execute("PRAGMA query_only = ON")
-        historical = source.execute(
-            "SELECT vendor, invoice_number FROM expense_history "
-            "WHERE vendor IS NOT NULL AND trim(vendor) <> '' "
-            "AND invoice_number IS NOT NULL AND trim(invoice_number) <> '' LIMIT 1"
-        ).fetchone()
-    finally:
-        source.close()
-    if not historical:
-        pytest.skip("Benchmark history has no nonblank vendor/invoice key.")
-
-    vendor, invoice = historical
+def test_api_rejects_historical_invoice_in_disposable_db(isolated_api_db):
+    vendor, invoice = "Fixture Cafe", "FIXTURE-HIST-001"
     isolated_api_db.execute(
         "INSERT INTO expense_history(employee_id,expense_date,vendor,invoice_number,amount,category) VALUES(?,?,?,?,?,?)",
         ("HIST-EMP", "2026-01-10", vendor, invoice, 100, "other"),

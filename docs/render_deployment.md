@@ -24,7 +24,7 @@ psql "<Render external PostgreSQL URL>" -v ON_ERROR_STOP=1 -f scripts/migrations
 
 The URL is a secret; do not paste it into source control, frontend settings, screenshots, or logs. For a new Render database, confirm the selected database name before running the migration. Do not apply the benchmark loader or the PostgreSQL benchmark scripts to this production database. This migration creates empty `claims` and `expense_history` tables and their indexes; it does not import benchmark data.
 
-Benchmark connections remain read-only. Operational `POST /claims` writes only to the separate `app_*` schema after authentication and employee authorization. It persists the original B0–B8 decision and receipt text atomically with the claim; it does not write to benchmark tables. The employee frontend also retains minimal personal history locally, scoped by server-issued membership ID. Server-backed aggregate dashboard statistics are not implemented.
+Benchmark connections remain read-only. Operational `POST /claims` writes only to the separate `app_*` schema after authentication and employee authorization. It persists the original B0–B8 plus operational B9–B11 result and receipt text atomically with the claim; it does not write to benchmark tables. B9–B11 are synthetic assumptions and need policy-owner review before real use. The employee frontend also retains minimal personal history locally, scoped by server-issued membership ID. Server-backed aggregate dashboard statistics are not implemented.
 
 ## Environment variables
 

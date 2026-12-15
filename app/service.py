@@ -6,6 +6,7 @@ from pathlib import Path
 from app.config import DATABASE_BACKEND, DATA_DIR
 from app.db import connect, connect_postgres
 from app.policy import check_claim
+from app.kickoff_policy import apply_operational_rules
 from app import postgres_queries
 
 LABELS = {"vendor": "VENDOR", "bill_date": "DATE", "invoice_number": "INVOICE", "amount": "AMOUNT", "category": "CATEGORY"}
@@ -244,9 +245,11 @@ def evaluate_operational_claim(payload: dict, duplicate: bool = False, same_day_
     error = None if text else "Bill attachment is missing"
     bill = extract_bill(text) if text is not None else None
     result = check_claim(payload, duplicate, same_day_meals, bill, error)
-    return {"claim_id": payload.get("claim_id"), "decision": result.decision,
-            "detected_issues": result.issues, "policy_rules": result.policy_rules,
-            "explanation": result.explanation}
+    result_data = {"claim_id": payload.get("claim_id"), "decision": result.decision,
+                   "detected_issues": result.issues, "policy_rules": result.policy_rules,
+                   "explanation": result.explanation}
+    result_data = apply_operational_rules(payload, result_data)
+    return result_data
 
 
 def evaluate_and_save(payload: dict):

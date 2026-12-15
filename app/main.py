@@ -1,5 +1,7 @@
 import sqlite3
 import hmac
+import re
+import subprocess
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -7,7 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.config import (
     APP_DATABASE_BACKEND, APP_ENV, AUTH_ALLOWED_ORIGINS, AUTH_COOKIE_NAME, AUTH_COOKIE_SAMESITE,
-    AUTH_COOKIE_SECURE, AUTH_CSRF_HEADER_NAME, AUTH_ENABLED,
+    AUTH_COOKIE_SECURE, AUTH_CSRF_HEADER_NAME, AUTH_ENABLED, AI_EXPLANATIONS_ENABLED,
+    OLLAMA_MODEL, RAG_EMBEDDING_MODEL, ROOT,
     AUTH_SESSION_ABSOLUTE_HOURS, CORS_ORIGINS,
 )
 from app.schemas import (
@@ -127,7 +130,26 @@ def health():
 
 @app.get("/version")
 def version():
-    return {"app_version": "1.0.0", "model_version": "rules-v1"}
+    commit = None
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
+            text=True, timeout=1, check=True,
+        )
+        candidate = result.stdout.strip()
+        if re.fullmatch(r"[0-9a-f]{40}", candidate):
+            commit = candidate
+    except (OSError, subprocess.SubprocessError):
+        # Source archives and deployments without .git legitimately have no SHA.
+        pass
+    return {
+        "app_version": app.version,
+        "git_commit_sha": commit,
+        "model_identifier": OLLAMA_MODEL,
+        "embedding_model_identifier": RAG_EMBEDDING_MODEL,
+        "ai_explanations_enabled": AI_EXPLANATIONS_ENABLED,
+        "model_version": "deterministic-policy-v1",
+    }
 
 
 @app.post("/auth/login", response_model=LoginResponse)

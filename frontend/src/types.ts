@@ -51,6 +51,8 @@ export type ClaimFormValues = {
   invoice_number: string
   amount: string
   category: string
+  manager_approval_reference: string
+  train_class: string
   bill_text: string
 }
 
@@ -66,6 +68,8 @@ export type ClaimInput = {
   invoice_number: string
   amount: number
   category: string
+  manager_approval_reference?: string
+  train_class?: string
   bill_text: string
 }
 
@@ -81,5 +85,7 @@ export const initialClaimForm: ClaimFormValues = {
   invoice_number: '',
   amount: '',
   category: '',
+  manager_approval_reference: '',
+  train_class: '',
   bill_text: '',
 }

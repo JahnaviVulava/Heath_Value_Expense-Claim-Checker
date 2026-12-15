@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,8 @@ class FakeConnection:
         if "claim_id, employee_id, bill_date" in sql:
             return Result(one={"claim_id": "CLM-2", "employee_id": "EMP-1", "bill_date": "2026-03-10",
                                "vendor": "Cafe", "invoice_number": "INV-M"})
+        if "SELECT employee_id, expense_date" in sql:
+            return Result(one={"employee_id": "EMP-H", "expense_date": date(2025, 1, 15)})
         if sql.startswith("EXPLAIN"):
             return Result(one={"QUERY PLAN": [{
                 "Planning Time": 0.2, "Execution Time": 1.25,
@@ -84,9 +87,13 @@ def test_builds_service_equivalent_parameterized_queries():
     cases = benchmark._service_query_cases(connection, "task5b_before_" + "a" * 32)
     by_name = {case.name: case for case in cases}
     assert list(by_name) == [
+        "employee_date_range_lookup",
         "historical_duplicate_lookup", "claim_batch_duplicate_lookup",
         "combined_daily_meal_aggregation", "employee_totals", "employee_category_totals",
     ]
+    date_range = by_name["employee_date_range_lookup"]
+    assert "expense_date >= %s AND expense_date <= %s" in date_range.sql
+    assert date_range.params == ("EMP-H", date(2024, 12, 16), date(2025, 2, 14))
     history = by_name["historical_duplicate_lookup"]
     batch = by_name["claim_batch_duplicate_lookup"]
     meals = by_name["combined_daily_meal_aggregation"]

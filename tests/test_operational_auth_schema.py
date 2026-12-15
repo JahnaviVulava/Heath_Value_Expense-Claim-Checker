@@ -151,11 +151,12 @@ def test_auth_migration_is_last_explicit_version_and_postgresql_syntax_is_separa
     assert "BOOLEAN" in auth_pg_sql
     assert "PRAGMA" not in auth_pg_sql
     assert "DROP TABLE" not in auth_pg_sql.upper()
-    assert MIGRATIONS[-3][0] == "004_login_attempt_retention"
-    assert MIGRATIONS[-2][0] == "005_account_provisioning"
-    assert MIGRATIONS[-1][0] == "006_policy_rag"
-    sqlite_sql = MIGRATIONS[-2][1]["sqlite"].read_text(encoding="utf-8")
-    pg_sql = MIGRATIONS[-2][1]["postgresql"].read_text(encoding="utf-8")
+    assert MIGRATIONS[-4][0] == "004_login_attempt_retention"
+    assert MIGRATIONS[-3][0] == "005_account_provisioning"
+    assert MIGRATIONS[-2][0] == "006_policy_rag"
+    assert MIGRATIONS[-1][0] == "007_kickoff_policy"
+    sqlite_sql = MIGRATIONS[-3][1]["sqlite"].read_text(encoding="utf-8")
+    pg_sql = MIGRATIONS[-3][1]["postgresql"].read_text(encoding="utf-8")
     for sql in (sqlite_sql, pg_sql):
         assert "membership_id" in sql
         assert "app_admin_bootstrap" in sql

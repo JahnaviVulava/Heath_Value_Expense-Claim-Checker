@@ -97,6 +97,8 @@ class AuthenticatedClaimInput(BaseModel):
     invoice_number: str | None = None
     amount: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     category: str | None = None
+    manager_approval_reference: str | None = Field(default=None, max_length=200)
+    train_class: str | None = Field(default=None, max_length=20)
     bill_text: str | None = Field(default=None, max_length=200_000)
     receipt_filename: str | None = Field(default=None, max_length=255)
     receipt_content_type: str | None = Field(default=None, max_length=128)
@@ -107,6 +109,8 @@ class ClaimListItem(BaseModel):
     claim_id: str
     employee_id: str
     category: str | None
+    manager_approval_reference: str | None = None
+    train_class: str | None = None
     amount_paise: int | None
     trip_purpose: str | None
     travel_start: date | None
@@ -143,7 +147,7 @@ class AISectionUse(BaseModel):
 
 
 class AIFinding(BaseModel):
-    rule_reference: str = Field(pattern=r"^B[0-8]$")
+    rule_reference: str = Field(pattern=r"^B(?:[0-8]|9|10|11)$")
     explanation: str = Field(min_length=1, max_length=1000)
 
 
