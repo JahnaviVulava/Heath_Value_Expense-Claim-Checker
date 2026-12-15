@@ -15,6 +15,27 @@ services:
           property: connectionString
       - key: CORS_ORIGINS
         sync: false
+      # Configure these manually after creating a separate operational database and applying its migrations.
+      - key: APP_DATABASE_BACKEND
+        sync: false
+      - key: APP_DATABASE_URL
+        sync: false
+      - key: AUTH_ENABLED
+        sync: false
+      - key: AUTH_RATE_LIMIT_KEY
+        sync: false
+      - key: AUTH_ALLOWED_ORIGINS
+        sync: false
+      - key: AI_EXPLANATIONS_ENABLED
+        sync: false
+      - key: RAG_EMBEDDING_MODEL
+        sync: false
+      - key: OLLAMA_BASE_URL
+        sync: false
+      - key: OLLAMA_MODEL
+        sync: false
+      - key: OLLAMA_TIMEOUT_SECONDS
+        sync: false
 
   - type: web
     runtime: static
@@ -24,6 +45,10 @@ services:
     staticPublishPath: dist
     envVars:
       - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_AUTH_COOKIE_NAME
+        sync: false
+      - key: VITE_AUTH_CSRF_HEADER_NAME
         sync: false
     routes:
       - type: rewrite

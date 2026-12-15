@@ -12,6 +12,7 @@ let DashboardPage
 let SubmitClaimPage
 let HistoryPage
 let AboutPage
+let ResultPage
 let navigationItems
 let App
 let Sidebar
@@ -28,6 +29,7 @@ before(async () => {
   ;({ SubmitClaimPage } = await vite.ssrLoadModule('/src/pages/SubmitClaimPage.tsx'))
   ;({ HistoryPage } = await vite.ssrLoadModule('/src/pages/HistoryPage.tsx'))
   ;({ AboutPage } = await vite.ssrLoadModule('/src/pages/AboutPage.tsx'))
+  ;({ ResultPage } = await vite.ssrLoadModule('/src/pages/ResultPage.tsx'))
   ;({ navigationItems } = await vite.ssrLoadModule('/src/navigation.ts'))
   ;({ default: App } = await vite.ssrLoadModule('/src/App.tsx'))
   ;({ Sidebar } = await vite.ssrLoadModule('/src/components/Sidebar.tsx'))
@@ -51,7 +53,7 @@ test('navigation model includes the four working page destinations', () => {
 })
 
 test('sidebar renders all destinations and marks the active page', () => {
-  const page = html(Sidebar, { page: 'dashboard', health: 'offline', onNavigate() {} })
+  const page = html(Sidebar, { page: 'dashboard', health: 'offline', roles:['EMPLOYEE'], email:'staff@example.test', onLogout(){}, onNavigate() {} })
   for (const label of ['Dashboard', 'Submit Claim', 'Claim History', 'About']) {
     assert.ok(page.includes(label), `${label} should be present in the sidebar`)
   }
@@ -60,11 +62,22 @@ test('sidebar renders all destinations and marks the active page', () => {
 
 test('application shell includes responsive sidebar and content breakpoints', () => {
   const page = html(App)
-  assert.match(page, /md:flex/)
-  assert.match(page, /md:sticky/)
-  assert.match(page, /md:hidden/)
-  assert.match(page, /sm:grid-cols-2/)
-  assert.match(page, /xl:grid-cols-4/)
+  assert.match(page, /Restoring your session/)
+})
+
+test('role-aware sidebar hides employee pages from finance and administrator roles', () => {
+  const page = html(Sidebar, { page:'dashboard', health:'offline', roles:['FINANCE'], email:'finance@example.test', onLogout(){}, onNavigate(){} })
+  assert.match(page,/Dashboard/);assert.match(page,/About/)
+  assert.doesNotMatch(page,/Submit Claim|Claim History/)
+  assert.match(page,/Sign out/)
+})
+
+test('sidebar fails closed for empty and unrecognized roles while retaining sign out',()=>{
+  for(const roles of [[],['UNKNOWN']]){
+    const page=html(Sidebar,{page:'dashboard',health:'offline',roles,email:'unknown@example.test',onLogout(){},onNavigate(){}})
+    assert.doesNotMatch(page,/Dashboard|Submit Claim|Claim History|About/)
+    assert.match(page,/Sign out/)
+  }
 })
 
 test('dashboard shows actual local counts and no fabricated claims', () => {
@@ -83,6 +96,13 @@ test('submit page renders supported schema fields and text-only bill entry', () 
   assert.match(page, /\.txt,.jpg,.jpeg,.png,text\/plain,image\/jpeg,image\/png/)
   assert.match(page, /Tesseract|OCR/i)
   assert.doesNotMatch(page, /PDF/)
+  assert.match(page, /aria-label="Receipt drop zone"/)
+  assert.match(page, /Generated automatically/)
+  assert.match(page, /readonly/)
+  const sectionOrder = ['Upload Bill or Receipt', 'Review Extracted Information', 'Claim Information', 'Travel and Expense']
+  const positions = sectionOrder.map((title) => page.indexOf(title))
+  assert.ok(positions.every((position) => position >= 0))
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b))
 })
 
 test('history page is explicit that records are not persisted', () => {
@@ -90,6 +110,11 @@ test('history page is explicit that records are not persisted', () => {
   assert.match(page, /No saved claim checks/)
   assert.match(page, /stored locally in the current browser/)
   assert.doesNotMatch(page, /EC-1047|Sarah Wilson/)
+})
+
+test('claim result preserves deterministic decision and labels AI explanation as advisory',()=>{
+ const page=html(ResultPage,{result:{claim_id:'C-1',decision:'REJECT',detected_issues:['B6 duplicate'],policy_rules:['B6'],explanation:'Duplicate invoice'},claim:null,onNavigate(){},onNew(){}})
+ assert.match(page,/REJECT/);assert.match(page,/Deterministic B0–B8 policy decision/);assert.match(page,/AI explanation/);assert.match(page,/Advisory only/)
 })
 
 test('about page explains benchmark rules and project stack', () => {

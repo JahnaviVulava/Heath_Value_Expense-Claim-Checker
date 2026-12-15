@@ -28,6 +28,15 @@ function validateResult(value) {
     typeof value.explanation === 'string'
 }
 
+function validateAIExplanation(value) {
+  return value && typeof value === 'object' &&
+    ['APPROVE', 'REJECT', 'NEEDS_INFO'].includes(value.deterministic_decision) &&
+    typeof value.deterministic_explanation === 'string' &&
+    ['generated', 'fallback', 'unavailable', 'disabled'].includes(value.ai_status) &&
+    typeof value.ai_generated === 'boolean' && typeof value.plain_language_explanation === 'string' &&
+    ['detected_issues', 'applicable_sections', 'findings', 'missing_information', 'corrective_actions', 'advisory_observations', 'sources'].every(key => Array.isArray(value[key]))
+}
+
 function validationErrors(detail) {
   if (!Array.isArray(detail)) return []
   return detail.map((item) => {
@@ -83,4 +92,108 @@ export async function checkClaim(payload, { baseUrl, fetchImpl = fetch, timeoutM
   } finally {
     request.clear()
   }
+}
+
+async function authRequest(path, { method = 'GET', payload, baseUrl, fetchImpl = fetch, csrfCookieName, csrfHeaderName, credentials = 'include' } = {}) {
+  const headers = {}
+  if (payload !== undefined) headers['Content-Type'] = 'application/json'
+  if (method !== 'GET' && csrfCookieName) {
+    const csrf = readCookie(csrfCookieName)
+    if (csrf) headers[csrfHeaderName || 'X-CSRF-Token'] = csrf
+  }
+  let response
+  try {
+    response = await fetchImpl(apiUrl(baseUrl, path), {
+      method, headers, credentials,
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    })
+  } catch {
+    throw new ApiRequestError('Could not connect to the authentication service. Check your connection and try again.')
+  }
+  if (response.status === 204) return null
+  if (!response.ok) {
+    let fieldErrors = []
+    let message = path === '/auth/login' ? 'Email or password is incorrect.'
+      : path === '/auth/activate' ? activationError(response.status)
+        : response.status === 401 ? 'Your session has expired. Sign in again.'
+          : response.status === 403 ? (method !== 'GET' ? 'This request was denied. Check access and CSRF protection.' : 'You do not have access to this page.')
+            : response.status === 409 ? 'This claim identifier was already used with different claim details.'
+                : path === '/claims' && response.status === 503 ? 'The claim service is temporarily unavailable. Your retry identifier is saved; try again later.'
+              : path === '/claims' && response.status === 422 ? 'Some claim details are invalid. Review the form and try again.'
+            : response.status === 404 ? 'Authentication is unavailable. Contact your administrator.'
+              : 'The authentication request could not be completed.'
+    if (path === '/claims' && response.status === 422) {
+      try {
+        const detail = (await response.json()).detail
+        if (Array.isArray(detail)) fieldErrors = [...new Set(detail.map(item => Array.isArray(item?.loc) ? item.loc.at(-1) : '').filter(field => typeof field === 'string' && /^[a-z_]+$/.test(field)))]
+      } catch { /* Keep the safe generic validation message. */ }
+      if (fieldErrors.length) message = `Review these claim fields: ${fieldErrors.join(', ')}.`
+    }
+    if (path === '/auth/activate' && response.status === 422) {
+      let detail
+      try { detail = (await response.json()).detail } catch { detail = null }
+      message = activationError(response.status, detail)
+    }
+    throw new ApiRequestError(message, response.status, fieldErrors)
+  }
+  if (response.status === 204) return null
+  try {
+    const body = await response.json()
+    if (path.endsWith('/ai-explanation') && !validateAIExplanation(body)) throw new ApiRequestError('The explanation service returned an unexpected response.', response.status)
+    return body
+  }
+  catch (error) {
+    if (error instanceof ApiRequestError) throw error
+    throw new ApiRequestError('The authentication service returned an unreadable response.', response.status)
+  }
+}
+
+function activationError(status, detail) {
+  if (status === 400) return 'This activation link is invalid, expired, or already used.'
+  if (status === 422) {
+    const fields = Array.isArray(detail) ? detail.map((item) => Array.isArray(item?.loc) ? item.loc.at(-1) : '').filter((field) => typeof field === 'string') : []
+    if (fields.includes('activation_token')) return 'This activation link is malformed or incomplete. Ask your administrator for a new link.'
+    if (fields.includes('password')) return 'Choose a password that meets the password requirements.'
+    return 'The activation details are invalid. Check the link and password, then try again.'
+  }
+  if (status === 404) return 'Account activation is unavailable. Contact your administrator.'
+  return 'The account could not be activated. Check the link and try again.'
+}
+
+function readCookie(name) {
+  if (typeof document === 'undefined') return ''
+  const prefix = `${encodeURIComponent(name)}=`
+  for (const part of document.cookie.split(';')) {
+    const cookie = part.trim()
+    if (cookie.startsWith(prefix)) {
+      try { return decodeURIComponent(cookie.slice(prefix.length)) } catch { return '' }
+    }
+  }
+  return ''
+}
+
+export function getCsrfCookie(name) { return readCookie(name) }
+export function login({ email, password, baseUrl, fetchImpl = fetch } = {}) {
+  return authRequest('/auth/login', { method: 'POST', payload: { email, password }, baseUrl, fetchImpl })
+}
+export function getCurrentUser({ baseUrl, fetchImpl = fetch } = {}) {
+  return authRequest('/auth/me', { baseUrl, fetchImpl })
+}
+export function getClaimAIExplanation(claimId, { baseUrl, fetchImpl = fetch } = {}) {
+  return authRequest(`/claims/${encodeURIComponent(claimId)}/ai-explanation`, { baseUrl, fetchImpl })
+}
+export function activateAccount({ activation_token, password, baseUrl, fetchImpl = fetch } = {}) {
+  return authRequest('/auth/activate', { method: 'POST', payload: { activation_token, password }, baseUrl, fetchImpl })
+}
+export function logout({ baseUrl, fetchImpl = fetch, csrfCookieName, csrfHeaderName } = {}) {
+  return authRequest('/auth/logout', { method: 'POST', baseUrl, fetchImpl, csrfCookieName, csrfHeaderName })
+}
+
+export async function submitAuthenticatedClaim(payload, { baseUrl, fetchImpl = fetch, csrfCookieName, csrfHeaderName } = {}) {
+  // Identity and grade are derived by the server from the authenticated membership.
+  const { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category, bill_text } = payload
+  return authRequest('/claims', {
+    method: 'POST', baseUrl, fetchImpl, csrfCookieName, csrfHeaderName,
+    payload: { claim_id, trip_purpose, travel_start, travel_end, vendor, bill_date, invoice_number, amount, category, bill_text },
+  })
 }

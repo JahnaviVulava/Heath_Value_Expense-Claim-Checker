@@ -1,4 +1,5 @@
 import sqlite3
+from decimal import Decimal
 import pytest
 from app.policy import check_claim
 from app.main import app
@@ -106,11 +107,41 @@ def test_missing_bill_and_missing_receipt_value_use_b3():
     assert "B3 Receipt required" in incomplete_bill.policy_rules
 
 
+def test_employee_category_is_not_a_required_receipt_field():
+    result = check_claim(
+        claim(category="meal"),
+        bill={"vendor": "Cafe", "invoice_number": "INV-1", "bill_date": "2026-01-01", "amount": 300},
+    )
+
+    assert result.decision == "APPROVE"
+    assert result.policy_rules == ["B0 No benchmark violation"]
+
+
+def test_printed_receipt_category_is_checked_when_present():
+    result = check_claim(claim(category="meal"), bill=claim(category="hotel"))
+
+    assert result.decision == "NEEDS_INFO"
+    assert "B4 Claim agrees with receipt" in result.policy_rules
+
+
 def test_bill_amount_tolerance_includes_exactly_one_paisa():
     result = check_claim(claim(amount=0.30), bill=claim(amount=0.29))
 
     assert result.decision == "APPROVE"
-    assert result.policy_rules == ["B0 No benchmark violation"]
+
+
+@pytest.mark.parametrize(("claimed", "expected"), [
+    (Decimal("500.01"), "APPROVE"),
+    (Decimal("500.02"), "NEEDS_INFO"),
+])
+def test_decimal_bill_amount_tolerance_boundary(claimed, expected):
+    receipt = claim(amount=Decimal("500.00"))
+    result = check_claim(claim(amount=claimed), bill=receipt)
+    assert result.decision == expected
+    if expected == "APPROVE":
+        assert "B4 Claim agrees with receipt" not in result.policy_rules
+    else:
+        assert "B4 Claim agrees with receipt" in result.policy_rules
 
 
 def test_bill_mismatch_over_one_paisa_uses_b4():

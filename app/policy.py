@@ -116,7 +116,10 @@ def check_claim(
     elif bill is None:
         add("B3", "A readable bill attachment is required.")
     else:
-        for key in ("vendor", "invoice_number", "bill_date", "category", "amount"):
+        # B3 requires evidence for the receipt itself. Category is claim
+        # metadata entered by the employee and is commonly absent from a
+        # merchant receipt, so its absence is not a missing receipt value.
+        for key in ("vendor", "invoice_number", "bill_date", "amount"):
             claimed, extracted = claim.get(key), bill.get(key)
             field_name = FIELD_NAMES.get(key, key.replace("_", " ").title())
             if _is_missing(extracted):
@@ -135,6 +138,14 @@ def check_claim(
                     add("B4", f"Claim amount ₹{claimed_amount:.2f} does not match bill amount ₹{bill_amount:.2f} within ₹0.01.")
             elif str(claimed).strip().casefold() != str(extracted).strip().casefold():
                 add("B4", f"Claim {field_name.lower()} does not match the bill.")
+
+        # Compare a category only when the receipt actually states one. Do
+        # not synthesize receipt content from the claim's category field.
+        extracted_category = bill.get("category")
+        claimed_category = claim.get("category")
+        if not _is_missing(extracted_category) and not _is_missing(claimed_category):
+            if str(claimed_category).strip().casefold() != str(extracted_category).strip().casefold():
+                add("B4", "Claim expense category does not match the bill.")
 
     # B5 checks every supplied date, the required travel range, and the bill
     # date's inclusion in that range. Missing fields are separately B1 issues.

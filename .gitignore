@@ -3,6 +3,15 @@ __pycache__/
 .pytest_cache/
 .env
 *.pyc
+instance/
+*.db
+*.sqlite
+*.sqlite3
 
-# Keep sealed evaluation labels private
-data/labels/sealed_test_labels.csv
+# Local environment and generated files
+.DS_Store
+Thumbs.db
+*.log
+
+# Keep benchmark data and sealed evaluation labels private
+data/

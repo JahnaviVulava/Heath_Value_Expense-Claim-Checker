@@ -54,6 +54,8 @@ test('rejects malformed calendar dates and travel ranges in reverse order', () =
   assert.equal(validateClaim({ ...validForm, bill_date: '2026-02-30' }).bill_date, 'Enter a valid date.')
   assert.equal(validateClaim({ ...validForm, travel_start: '10/04/2026' }).travel_start, 'Enter a valid date.')
   assert.equal(validateClaim({ ...validForm, travel_start: '2026-04-12', travel_end: '2026-04-10' }).travel_end, 'Travel end date must be on or after the start date.')
+  assert.equal(validateClaim({ ...validForm, bill_date: '2026-04-13' }).bill_date, 'Bill date must fall within the travel period.')
+  assert.deepEqual(validateClaim({ ...validForm, bill_date: '2026-04-10' }), {})
 })
 
 test('rejects unsupported category values', () => {

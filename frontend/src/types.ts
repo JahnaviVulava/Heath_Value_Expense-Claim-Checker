@@ -9,6 +9,24 @@ export type ClaimResult = {
   detected_issues: string[]
   policy_rules: string[]
   explanation: string
+  persistent_claim_id?: string
+  workflow_status?: string
+  review_flags?: Record<string, string>[]
+}
+
+export type ClaimAIExplanation = {
+  deterministic_decision: ClaimDecision
+  deterministic_explanation: string
+  ai_status: 'generated' | 'fallback' | 'unavailable' | 'disabled'
+  ai_generated: boolean
+  plain_language_explanation: string
+  detected_issues: string[]
+  applicable_sections: { chunk_id: string; summary: string }[]
+  findings: { rule_reference: string; explanation: string }[]
+  missing_information: string[]
+  corrective_actions: string[]
+  advisory_observations: string[]
+  sources: { chunk_id: string; document_name: string; section_heading: string | null; page_number: number | null; relevance_score: number }[]
 }
 
 export type LocalClaimRecord = ClaimResult & {
@@ -17,6 +35,8 @@ export type LocalClaimRecord = ClaimResult & {
   amount: number
   category: string
   bill_date: string
+  employee_id?: string
+  membership_id?: string
 }
 
 export type ClaimFormValues = {

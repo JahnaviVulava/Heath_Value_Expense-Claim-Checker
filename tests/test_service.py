@@ -1,6 +1,7 @@
 from app.service import extract_bill
 from decimal import Decimal
 import sqlite3
+from decimal import Decimal
 
 import pytest
 
@@ -63,6 +64,44 @@ def test_malformed_unlabeled_line_does_not_create_a_field():
 
     assert "vendor" not in result
     assert result["bill_date"] == "2026-01-01"
+
+
+@pytest.mark.parametrize("total_line", [
+    "Total: ₹43.20", "Grand Total ₹43.20", "Total 43.20", "Total: $43.20",
+])
+def test_receipt_payable_total_is_extracted_without_using_subtotal_or_tax(total_line):
+    result = extract_bill(
+        "VENDOR: Riverside Café\nINVOICE: GLC-2026-1042\nDATE: 2026-12-14\n"
+        f"Subtotal: 40.00\nTax: 3.20\n{total_line}\n"
+    )
+
+    assert result["vendor"] == "Riverside Café"
+    assert result["invoice_number"] == "GLC-2026-1042"
+    assert result["bill_date"] == "2026-12-14"
+    assert result["amount"] == Decimal("43.20")
+
+
+def test_receipt_without_total_does_not_infer_amount_from_subtotal_and_tax():
+    result = extract_bill("Subtotal: 40.00\nTax: 3.20\n")
+
+    assert "amount" not in result
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("43.20", Decimal("43.20")),
+    ("0.01", Decimal("0.01")),
+    ("1,200.00", Decimal("1200.00")),
+])
+def test_receipt_amounts_are_decimal_exact(raw, expected):
+    result = extract_bill(f"VENDOR: Cafe\nDATE: 2026-01-01\nINVOICE: I-1\nTOTAL: ₹{raw}")
+    assert result["amount"] == expected
+    assert isinstance(result["amount"], Decimal)
+
+
+@pytest.mark.parametrize("raw", ["43.201", "NaN", "Infinity", "-Infinity"])
+def test_malformed_or_nonfinite_receipt_amount_is_not_extracted(raw):
+    result = extract_bill(f"AMOUNT: {raw}")
+    assert "amount" not in result
 
 
 @pytest.fixture

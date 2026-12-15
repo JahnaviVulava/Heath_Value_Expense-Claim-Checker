@@ -7,8 +7,9 @@ A deterministic FastAPI and browser application that checks submitted expense cl
 - `app/schemas.py`: strict request validation (invalid bodies receive HTTP 422).
 - `app/service.py`: bill loading/parsing, backend-specific duplicate/daily spend queries, orchestration.
 - `app/policy.py`: decision rules and human-readable rule references.
-- `app/db.py`: read-only SQLite and PostgreSQL application connections. There is no API startup migration or write path.
-- `frontend/`: responsive React/Vite interface, browser-based OCR, API client, and browser-local claim history/profile photo.
+- `app/db.py`: read-only benchmark SQLite and PostgreSQL connections.
+- `app/operational_db.py`: separate operational SQLite/PostgreSQL storage for authenticated application records; migrations are explicit.
+- `frontend/`: responsive React/Vite interface, browser-based OCR, cookie-authenticated API client, and membership-scoped browser-local history/profile photo.
 - `scripts/`: read-only data audit, disposable-copy query-plan measurement, optional labeled evaluation.
 
 ## Frontend development
@@ -27,9 +28,9 @@ $env:VITE_API_BASE_URL = "http://127.0.0.1:8000"
 npm run dev
 ```
 
-The frontend supports TXT, JPG, JPEG and PNG receipts. TXT content is read locally. Image OCR runs in the browser with Tesseract.js; the image is not sent to the API, but the reviewed extracted bill text is included in the `/claims/check` request. Tesseract.js downloads its worker and English language data in the browser, so OCR requires browser internet access. OCR is only text extraction and does not make claim decisions.
+The frontend supports TXT, JPG, JPEG and PNG receipts. TXT content is read locally. Image OCR runs in the browser with Tesseract.js; the image is not sent to the API, but reviewed `bill_text` is submitted to authenticated `POST /claims`. The API does not receive a client filesystem path. Tesseract.js downloads its worker and English language data in the browser, so OCR requires browser internet access. OCR is only text extraction and does not make claim decisions.
 
-Successful API results and minimal claim details are stored in the current browser's local history, and dashboard counts use those saved results. The backend does not persist claim decisions or offer a history/statistics endpoint. The optional profile photo is stored locally in IndexedDB. Neither feature syncs between browsers or users. Avoid shared browsers for sensitive claim work and clear local history when appropriate.
+The operational API persists authenticated claims and their original policy decisions when enabled and configured. The frontend also keeps a minimal browser-local history summary scoped by the server-issued membership ID; it never stores bill text or authentication tokens in this history. Browser history and profile photos do not sync between browsers. The dashboard uses only the current employee's local history; persistent server-backed dashboard statistics are not available. Avoid shared browsers for sensitive work and sign out when finished.
 
 Frontend checks and production build:
 
@@ -69,7 +70,7 @@ uvicorn app.main:app --reload
 
 For a deployment platform, add `DATABASE_BACKEND` and, when needed, `DATABASE_PATH` in that platform's environment-variable settings. Leave `DATABASE_BACKEND` unset or set it to `sqlite` to use SQLite. PostgreSQL deployments must explicitly set `DATABASE_BACKEND=postgresql` and a valid `DATABASE_URL`; the application does not fall back to SQLite if PostgreSQL configuration is invalid. Do not run `scripts/generate_data.py` or `scripts/load_data.py` against the supplied files; those starter scripts create/replace data and are intentionally not part of the normal setup.
 
-Open `http://127.0.0.1:8000/docs`. Endpoints: `GET /health`, `GET /version`, `POST /claims/check`.
+Open `http://127.0.0.1:8000/docs`. Endpoints include `GET /health`, `GET /version`, the development/test-only `POST /claims/check`, and authenticated routes when enabled. Employee submissions use `POST /claims` after authentication and operational provisioning.
 
 Example request:
 
@@ -83,7 +84,104 @@ Example request:
 }
 ```
 
-The response includes `claim_id`, `decision` (`APPROVE`, `REJECT`, `NEEDS_INFO`), `detected_issues`, `policy_rules`, and `explanation`. Alternatively provide `bill_text_path` relative to `data/`; paths outside that directory are rejected. No missing bill values are inferred.
+The response includes `claim_id`, `decision` (`APPROVE`, `REJECT`, `NEEDS_INFO`), `detected_issues`, `policy_rules`, and `explanation`. The legacy development/test endpoint can accept a `bill_text_path` relative to `data/`; authenticated `POST /claims` rejects paths and accepts reviewed `bill_text` only. No missing bill values are inferred.
+
+## Phase 1 operational claim storage
+
+Operational submissions use a separate database setting and separate `app_*` tables. The supplied benchmark database remains read-only and is not the operational store. The `POST /claims` endpoint persists a submission, its employee-supplied receipt text/metadata, and the original B0–B8 result in one transaction. It requires a provisioned company, employee, and authenticated employee membership. Workflow status (`SUBMITTED`) is stored separately from the immutable policy result.
+
+The route requires `AUTH_ENABLED=true`, a valid server-side employee session, and CSRF validation for submission. Authentication is disabled by default, so the endpoint fails closed until explicitly configured. The authenticated frontend submits claims to `/claims` and preserves browser-local personal history; server-backed history remains a later task.
+
+Configure and migrate the separate operational SQLite database explicitly from PowerShell at the repository root:
+
+```powershell
+$env:APP_ENV = "local"
+$env:APP_DATABASE_BACKEND = "sqlite"
+$env:APP_DATABASE_PATH = "instance/expense_app.sqlite3"
+python scripts/migrate_operational.py
+```
+
+The migration is never run during API startup. Before calling `POST /claims`, provision the company row and optional department/employee directory using the operator-only CLI below. This phase adds no unauthenticated HTTP provisioning endpoint. The new route evaluates B6 duplicate and B8 daily meal context from prior operational submissions only; benchmark history is deliberately not imported or queried.
+
+After the migration, create an operator-only manifest (keep it outside source control) and provision SQLite from PowerShell:
+
+```powershell
+$manifestPath = Join-Path $env:TEMP "expense-company.json"
+@'
+{
+  "company": {"company_id": "acme", "name": "Acme Example"},
+  "departments": [{"department_id": "finance", "name": "Finance"}],
+  "employees": [{"employee_id": "EMP-001", "department_id": "finance", "grade": "standard"}]
+}
+'@ | Set-Content -LiteralPath $manifestPath -Encoding utf8
+$target = (Resolve-Path -LiteralPath $env:APP_DATABASE_PATH).Path
+python scripts/provision_operational.py --manifest $manifestPath --confirm-target $target
+```
+
+The CLI validates required fields, duplicate IDs, and department references; it inserts the company and directory in one transaction and refuses an existing company ID. It prints only inserted row counts. For PostgreSQL, set the separate operational URL in the current PowerShell session, then explicitly migrate and provision the same exact database:
+
+```powershell
+$env:APP_DATABASE_BACKEND = "postgresql"
+$env:APP_DATABASE_URL = "postgresql://app_user:<password>@db-host:5432/expense_app"
+python scripts/migrate_operational.py --confirm-target expense_app
+python scripts/provision_operational.py --manifest $manifestPath --confirm-target expense_app
+```
+
+Operational PostgreSQL connections verify `current_database()` on connect and refuse `expense_task5b_benchmark` and the configured benchmark database name, including when URL host aliases differ.
+
+Operational duplicate handling is sequential: any previously stored same-company vendor/invoice match makes the new submission a B6 duplicate. It does not pretend to recalculate the benchmark's whole-batch earliest-date/claim-ID winner. If the incoming claim would sort before an existing claim under that batch order, the new claim is rejected as a sequential duplicate and both affected records receive a `B6_ORDERING_REVIEW` flag. The prior saved decision and explanation are not rewritten. Review flags are metadata, separate from decisions.
+
+B8 aggregation sums prior submitted operational meal claims for that company, employee, and date. It includes claims whose saved decision is `REJECT` or `NEEDS_INFO`, because this phase has no payment ledger and B8 operates on submitted claim exposure. These amounts are not represented as reimbursed expenses. Payment status and workflow eligibility remain unimplemented and separate from policy decisions.
+
+For PostgreSQL, set `APP_DATABASE_BACKEND=postgresql` and a separate `APP_DATABASE_URL`. Then run `python scripts/migrate_operational.py --confirm-target <exact-database-name>`; the migration runner checks the connected database name before applying DDL. Do not point this operational URL at the benchmark database. `DATABASE_BACKEND`/`DATABASE_URL` continue to configure the existing read-only benchmark query path and are not reused for operational writes.
+
+`POST /claims` accepts claim fields, reviewed `bill_text`, and optional receipt filename/content type. Filesystem paths are rejected; the employee must supply receipt text. `company_id` and `employee_id` may be omitted; if supplied, they must match the authenticated membership. The server derives identity and grade from operational storage. An optional `Idempotency-Key` is supported for trusted clients; the browser uses the documented `claim_id` fallback because the cross-origin API does not permit that custom header. Replaying an identical request returns the original result; reusing a key or claim ID with different data returns HTTP 409. Amounts must have at most two decimal places and are stored as integer paise. The legacy `/claims/check` request model and response behavior are unchanged.
+
+The browser stores only the pending claim ID, scoped to the authenticated membership, so an uncertain submission can be retried after reload. It does not persist the receipt text or authentication data. After reload, re-enter the same claim and receipt to retry; a changed request with a reused ID receives HTTP 409. Use **Reset form** to explicitly abandon the pending attempt and start a new claim ID.
+
+## Phase 2 Task 3: authentication endpoints and sessions
+
+`POST /auth/login`, `GET /auth/me`, and `POST /auth/logout` are available only when `AUTH_ENABLED=true`. They use Argon2id password verification and server-side sessions; login requires exactly one enabled company membership. Employee account provisioning and the single initial administrator bootstrap remain operator-only CLI workflows; there is no public registration or administrator role-grant endpoint. The legacy `/claims/check` endpoint remains limited to local, development, and test environments and returns 404 in staging and production. This guard is independent of `AUTH_ENABLED`; enabling login does not authorize access to `/claims/check`.
+
+The explicit operational migration runner includes `003_auth_schema`, `004_login_attempt_retention`, and `005_account_provisioning` for SQLite and PostgreSQL. Migration 005 links setup tokens to memberships and adds the one-time bootstrap guard. Apply pending migrations manually, after configuring the separate operational database; application startup never runs migrations:
+
+```powershell
+$env:APP_ENV = "local"
+$env:APP_DATABASE_BACKEND = "sqlite"
+$env:APP_DATABASE_PATH = "instance/expense_app.sqlite3"
+python scripts/migrate_operational.py
+```
+
+For PostgreSQL, configure `APP_DATABASE_BACKEND=postgresql` and `APP_DATABASE_URL`, then pass the exact database name to `--confirm-target`. The migration runner verifies the connected database identity and refuses the benchmark database. It does not create a database or automatically migrate at startup.
+
+After the company directory is provisioned and migration 005 is applied, use the operator CLI. PowerShell examples for SQLite:
+
+```powershell
+$target = (Resolve-Path -LiteralPath $env:APP_DATABASE_PATH).Path
+python scripts/provision_accounts.py employee --email employee@example.com --company-id acme --employee-id EMP-001 --confirm-target $target
+python scripts/provision_accounts.py bootstrap-admin --email admin@example.com --company-id acme --confirm-target $target --authorize "AUTHORIZE INITIAL ADMIN BOOTSTRAP"
+```
+
+The CLI prints the raw 72-hour activation token once for out-of-band delivery; do not copy it to logs or tickets. When `AUTH_ENABLED=true`, the recipient sets a password with `POST /auth/activate`. Activation checks that the exact user and membership remain enabled, hashes the password with Argon2id, and consumes the token in the same transaction. No email service is included.
+
+The authentication tables are:
+
+- `app_users`: normalized unique email, optional password hash, enabled state, and account timestamps. Argon2id password hashing, verification, and parameter-upgrade support are implemented; activation tokens are delivered by an operator out of band.
+- `app_user_memberships`: company-scoped user membership with an optional employee relationship; a user's membership is unique per company, and an employee can be linked once per company.
+- `app_membership_roles`: company-scoped `EMPLOYEE`, `FINANCE`, or `ADMIN` role assignments, unique per membership and role. Company administrators can manage `EMPLOYEE` and `FINANCE` roles; the API cannot grant or revoke `ADMIN`.
+- `app_sessions`: membership-bound session records with unique token hashes, CSRF token hashes, idle/absolute expiry, and revocation timestamps. Raw tokens are not stored; login, current-user lookup, logout, CSRF checks, expiry, and revocation are implemented.
+- `app_login_attempts`: HMAC-keyed account/source counters; account buckets are scoped to an account and source pair, and source buckets apply across account identifiers. Raw passwords, emails, and source addresses are not stored.
+- `app_password_setup_tokens`: one-time activation token hashes linked to the exact membership, with expiry and consumption state.
+- `app_admin_bootstrap`: singleton database guard for the initial administrator bootstrap.
+- `app_audit_events`: company, actor, target, event type, JSON metadata, and timestamp. Callers must not put passwords, session/CSRF tokens, or receipt contents into metadata.
+
+Configuration is read from process environment variables; the application does not load `.env` files. `AUTH_ENABLED=false`, session limits, cookie settings, CSRF header, exact allowed origins, and the required `AUTH_RATE_LIMIT_KEY` are documented in `.env.example`. Production must explicitly configure a distinct operational database using `APP_DATABASE_BACKEND=postgresql` and `APP_DATABASE_URL`, apply operational migrations manually, provision the company and accounts, set `AUTH_ENABLED=true`, and provide a unique random rate-limit HMAC key of at least 32 bytes. Keep these values in deployment environment settings; never commit credentials. The operational URL must not be the benchmark `DATABASE_URL`. Production requires secure cookies and the `__Host-` cookie prefix. Exact HTTPS origins must appear in both `CORS_ORIGINS` and `AUTH_ALLOWED_ORIGINS`; wildcards are rejected. The frontend build defaults to the production cookie name `__Host-expense_session` and CSRF header `X-CSRF-Token`; only set `VITE_AUTH_COOKIE_NAME` or `VITE_AUTH_CSRF_HEADER_NAME` when matching a deliberate backend override. Behind a reverse proxy, configure trusted-proxy handling so `request.client.host` is verified; the app does not trust arbitrary `X-Forwarded-For`. Finance and Admin currently see only Dashboard and About; no finance review, payment, or Admin management UI exists. Backend authorization remains authoritative.
+
+## Phase 2 Task 5: role-based access and claim access
+
+When `AUTH_ENABLED=true`, `POST /claims` requires an authenticated `EMPLOYEE` membership and CSRF validation. The server derives company, employee, and grade from that membership and operational employee record; conflicting client identity fields are rejected. `GET /claims` and `GET /claims/{claim_id}` are company scoped. Employees see their own claims, while `FINANCE` and `ADMIN` memberships can read claims for their company. Cross-company and employee-owned detail misses return the same 404 response. `POST /claims/check` remains development/test-only and continues to use the read-only benchmark evaluator.
+
+Company administrators can use `GET/POST /admin/employees`, `PATCH /admin/employees/{employee_id}`, and `GET /admin/memberships`. They can assign or revoke only `EMPLOYEE` and `FINANCE` using the role routes. Every mutating route requires CSRF validation and records an audit event. Administrators cannot alter an administrator membership or grant/revoke `ADMIN`. Finance review endpoints are not provided because this application has no separate finance review workflow yet. The original B0–B8 decision remains unchanged and is distinct from workflow/payment states.
 
 ## Policy and limitations
 
@@ -91,7 +189,7 @@ The starter provides illustrative limits only: meals 1,200/day, hotels 5,000/cla
 
 Duplicate-key normalization trims ASCII whitespace and folds ASCII `A`–`Z` to lowercase consistently across the current Python, SQLite, and PostgreSQL paths. Full Unicode case-folding equivalence is outside the benchmark's scope; the synthetic benchmark identifiers are ASCII, and non-ASCII case behavior is not guaranteed to match across database backends.
 
-Historical duplicate checks compare vendor (case-insensitive) and invoice. Daily meal aggregation uses history rows for employee and date. The submitted API decision is not persisted: the supplied database and its records remain read-only. Consequently, a submission does not become part of later aggregates. Bill extraction supports the supplied `LABEL: value` plain text format only; PDFs, OCR, currency conversion, manager approvals, per-grade policies, and official policy confirmation are outside this implementation.
+The legacy `/claims/check` endpoint compares historical invoices and meal totals against the read-only benchmark store and does not persist decisions. It is available only in local, development, and test environments; staging and production receive 404. Authenticated `POST /claims` persists submissions separately in the operational `app_*` schema and uses only prior operational claims for its B6/B8 context. Bill extraction supports the supplied `LABEL: value` plain text format; PDFs, OCR on the backend, currency conversion, manager approvals, per-grade policies, and official policy confirmation are outside this implementation.
 
 ## Data and SQL
 
@@ -192,3 +290,7 @@ python scripts/evaluate.py path\to\labeled_dev.csv
 ```
 
 This reports accuracy, per-class precision/recall/F1, confusion matrix, and errors. Keep any sealed evaluation labels separate and do not use them for rule tuning.
+
+## Phase 3: optional policy RAG and local explanations
+
+The deterministic B0–B8 result remains authoritative. Company policy documents can be managed by an operator CLI and retrieved within the authenticated company's scope. Optional local AI explanations are read after a saved claim and cannot change or block its decision. The feature is disabled by default and requires explicit optional dependencies, local embedding weights, and Ollama setup. See [the policy RAG guide](docs/policy_rag.md) for migrations, company-scoped ingestion, configuration, security boundaries, and the synthetic-only retrieval evaluation command.

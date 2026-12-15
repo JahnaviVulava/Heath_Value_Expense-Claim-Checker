@@ -20,6 +20,11 @@ export function validateClaim(values) {
       values.travel_start > values.travel_end) {
     errors.travel_end = 'Travel end date must be on or after the start date.'
   }
+  if (isISODate(values.travel_start) && isISODate(values.travel_end) && isISODate(values.bill_date) &&
+      values.travel_start <= values.travel_end &&
+      (values.bill_date < values.travel_start || values.bill_date > values.travel_end)) {
+    errors.bill_date = 'Bill date must fall within the travel period.'
+  }
   if (values.category.trim() && !['meal', 'hotel', 'cab', 'flight', 'train', 'other'].includes(values.category)) {
     errors.category = 'Choose a supported expense category.'
   }

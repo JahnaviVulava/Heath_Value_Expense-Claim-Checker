@@ -1,6 +1,7 @@
 import re
+import sqlite3
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from app.config import DATABASE_BACKEND, DATA_DIR
 from app.db import connect, connect_postgres
@@ -25,10 +26,41 @@ def extract_bill(text: str) -> dict:
         if match:
             val = match.group(1).strip()
             if field == "amount":
-                try: val = float(val.replace(",", ""))
-                except ValueError: continue
+                parsed = _parse_receipt_amount(val)
+                if parsed is None:
+                    continue
+                val = parsed
             values[field] = val
+    # Ordinary receipts label the payable amount as TOTAL / GRAND TOTAL,
+    # rather than using the benchmark's canonical AMOUNT label. Prefer an
+    # explicit AMOUNT line when present; otherwise use the final-total label
+    # and never fall back to subtotal or tax lines.
+    if "amount" not in values:
+        total_labels = (
+            r"GRAND[ \t]+TOTAL|FINAL[ \t]+TOTAL|FINAL[ \t]+AMOUNT|"
+            r"TOTAL[ \t]+(?:PAYABLE|DUE|AMOUNT)|AMOUNT[ \t]+(?:PAID|DUE|PAYABLE)|TOTAL"
+        )
+        total_match = re.search(
+            rf"(?im)^[ \t]*(?:{total_labels})[ \t]*[:=\-]?[ \t]*(?:₹|\$|€|£|¥|INR\b|RS\.?\s*)?[ \t]*"
+            r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)[ \t]*\r?$",
+            text,
+        )
+        if total_match:
+            parsed = _parse_receipt_amount(total_match.group(1))
+            if parsed is not None:
+                values["amount"] = parsed
     return values
+
+
+def _parse_receipt_amount(value: str) -> Decimal | None:
+    normalized = value.replace(",", "").strip()
+    if not re.fullmatch(r"\d+(?:\.\d{1,2})?", normalized):
+        return None
+    try:
+        amount = Decimal(normalized)
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() else None
 
 
 def _bill_text(payload: dict) -> tuple[str | None, str | None]:
@@ -194,6 +226,24 @@ def evaluate_claim(payload: dict, db_path=None) -> dict:
             duplicate = _is_duplicate(conn, payload)
             same_day = _same_day_meals(conn, payload)
     result = check_claim(payload, duplicate, same_day, bill, error)
+    return {"claim_id": payload.get("claim_id"), "decision": result.decision,
+            "detected_issues": result.issues, "policy_rules": result.policy_rules,
+            "explanation": result.explanation}
+
+
+def evaluate_operational_claim(payload: dict, duplicate: bool = False, same_day_meals: Decimal = Decimal("0")) -> dict:
+    """Apply the existing B0–B8 engine with operational-store context only.
+
+    The persistent submission flow deliberately does not query benchmark
+    claims or expense history. Its duplicate and meal context is supplied from
+    operational records by the repository.
+    """
+    # Authenticated operational submissions accept receipt text only. Never
+    # resolve a client-supplied path through the filesystem in this flow.
+    text = payload.get("bill_text")
+    error = None if text else "Bill attachment is missing"
+    bill = extract_bill(text) if text is not None else None
+    result = check_claim(payload, duplicate, same_day_meals, bill, error)
     return {"claim_id": payload.get("claim_id"), "decision": result.decision,
             "detected_issues": result.issues, "policy_rules": result.policy_rules,
             "explanation": result.explanation}
